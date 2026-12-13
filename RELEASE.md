@@ -1,6 +1,6 @@
 # KamiPDF v0.1.0
 
-First Windows x64 preview. Extract the portable ZIP. Keep Models beside KamiPDF.exe.
+First Windows 10 and 11 x64 preview. Extract the portable ZIP. Keep Models beside KamiPDF.exe.
 
 - Open PDFs in tabs. Edit simple text, draw on pages, combine files and export images.
 - Run OCR locally. Make a scanned page searchable.
