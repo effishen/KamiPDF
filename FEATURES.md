@@ -2,7 +2,7 @@
 
 The target is PDFgear for Windows 3.0.2. This table tracks the main workflows. It is not a complete list of all menu commands.
 
-| Area | Available in 0.1.0 | Remaining work |
+| Area | Available in 0.1.1 | Remaining work |
 |---|---|---|
 | Reading | Tabs, zoom, thumbnails, page number, text pane, search, dark mode | Continuous view, text selection on the page, bookmarks, reading aloud, full screen, recent files, recovery |
 | Editing | Add text, replace simple text runs, undo and redo | Font matching, paragraph layout, text erase, links, image placement, object editing |

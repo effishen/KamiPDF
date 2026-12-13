@@ -10,7 +10,7 @@ A portable PDF editor for Windows 10 and 11 (x64). The app, PDF engine and OCR r
 4. Select **Open** or drop a PDF, PNG or JPEG into the window. Use **New** for a blank A4 page.
 5. Select **Save as** and enter a new PDF file name. The app does not overwrite an existing file.
 
-You can also drop a document onto the executable. Use a graphics driver with OpenGL support. There is no installer, account or background service.
+You can also drop a document onto the executable. Use Windows with DirectX 12 support. There is no installer, account or background service.
 
 **Use copies for testing.** Save as writes an unencrypted file. To set a password, use **Encrypt copy**. An edit can invalidate a digital signature. Check the saved PDF in a second reader before you share it.
 
@@ -52,7 +52,7 @@ The app checks the release address, size and SHA-256 digest. It trusts the GitHu
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Esc stops the drawing tool.
 
-## Limits in 0.1.0
+## Limits in 0.1.1
 
 This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. The editor does not reflow paragraphs. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
 
@@ -60,12 +60,13 @@ There is no Office conversion, form editor, certificate signing, scanner control
 
 ## Build for Windows
 
-Install the Rust 1.96.0 MSVC toolchain and the Visual Studio C++ build tools with the Windows SDK. The Microsoft tools supply the Windows linker and system import libraries. Open a terminal in the source folder and run the following command.
+Install the Rust 1.96.0 MSVC toolchain and the Visual Studio C++ build tools with the Windows SDK. The Microsoft tools supply the Windows linker and system import libraries. Open a terminal in the source folder and run these PowerShell commands.
 
 ```
-cargo build --release --locked
+$env:RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
-Run `target\release\KamiPDF.exe`. For OCR, follow [the model instructions](models/README.md).
+Run `target\x86_64-pc-windows-msvc\release\KamiPDF.exe`. For OCR, follow [the model instructions](models/README.md).
 
 KamiPDF uses GPL-3.0-only. See [LICENSE](LICENSE) and [third-party notices](THIRD-PARTY.txt).

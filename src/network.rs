@@ -64,7 +64,7 @@ pub fn request(address: &str, post: Option<(&str, &str)>, limit: usize) -> Resul
     // Each wide string lives through the synchronous call. Handles close in reverse order.
     unsafe {
         let session = valid(WinHttpOpen(
-            wide("KamiPDF/0.1").as_ptr(),
+            wide("KamiPDF/0.1.1").as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
