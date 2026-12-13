@@ -42,20 +42,7 @@ pub fn subset(b: &Bytes, selected: &[usize]) -> Result<Bytes> {
         .iter()
         .map(|&i| ids.get(i).copied().context("Invalid page."))
         .collect::<Result<Vec<_>>>()?;
-    for k in [
-        "Outlines",
-        "Names",
-        "AcroForm",
-        "OpenAction",
-        "PageLabels",
-        "StructTreeRoot",
-        "Dests",
-        "Metadata",
-        "AF",
-    ] {
-        d.catalog_mut()?.remove(k.as_bytes());
-    }
-    tree(&mut d, &keep)?;
+    crate::pages::retain(&mut d, &keep, true)?;
     encode(d)
 }
 pub fn batch(
@@ -72,7 +59,7 @@ pub fn batch(
     if cmd == "Delete range" {
         let keep = pages.iter().map(|&p| ids[p]).collect::<HashSet<_>>();
         ids.retain(|id| !keep.contains(id));
-        tree(d, &ids)?;
+        crate::pages::retain(d, &ids, false)?;
         return Ok(i.min(ids.len() - 1));
     }
     for (k, &j) in pages.iter().enumerate() {
@@ -190,7 +177,7 @@ fn entries(d: &Document, page: ObjectId) -> Vec<Object> {
         .cloned()
         .unwrap_or_default()
 }
-fn attach(d: &mut Document, page: ObjectId, mut obj: Dictionary) -> Result<()> {
+pub(crate) fn attach(d: &mut Document, page: ObjectId, mut obj: Dictionary) -> Result<()> {
     let mut list = entries(d, page);
     obj.set("P", page);
     list.push(d.add_object(obj).into());
@@ -366,6 +353,7 @@ pub fn annotation(
         }
         _ => bail!("Unknown annotation."),
     };
+    obj.set("M", crate::drawing::date()?);
     let ap = appearance(d, w, h, ops);
     obj.set("AP", dictionary! {"N"=>ap});
     attach(d, id, obj)
@@ -377,6 +365,7 @@ pub struct Entry {
     pub name: String,
     pub value: String,
     pub options: Vec<String>,
+    pub drawing: Option<(crate::drawing::Style, [u8; 3])>,
 }
 pub fn annotations(d: &Document, page: ObjectId) -> Vec<Entry> {
     entries(d, page)
@@ -389,7 +378,8 @@ pub fn annotations(d: &Document, page: ObjectId) -> Vec<Entry> {
             let mut item = Entry {
                 id,
                 kind: kind.clone(),
-                name: String::new(),
+                drawing: crate::drawing::read(a),
+                name: a.get(b"T").and_then(decode_text_string).unwrap_or_default(),
                 value: a
                     .get(b"Contents")
                     .and_then(decode_text_string)
@@ -591,12 +581,13 @@ pub fn amend(
         )?;
     } else {
         ensure!(item.kind == "Text", "Only comments support text changes.");
+        d.get_dictionary_mut(id)?.set("M", crate::drawing::date()?);
         d.get_dictionary_mut(id)?
             .set("Contents", text_string(value));
     }
     Ok(())
 }
-fn destination(d: &Document, v: &Object) -> Option<ObjectId> {
+pub(crate) fn destination(d: &Document, v: &Object) -> Option<ObjectId> {
     fn page(d: &Document, v: &Object) -> Option<ObjectId> {
         let direct = d.dereference(v).ok()?.1;
         let arr = if let Ok(dict) = direct.as_dict() {

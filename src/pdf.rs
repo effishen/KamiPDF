@@ -205,6 +205,8 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
             src.renumber_objects_with(d.max_id + 1);
             let more = flatten(&mut src)?;
             ensure!(!more.is_empty(), "No pages to add.");
+            let marks = crate::pages::bookmarks(&src, &more);
+            crate::pages::links(&mut src, &more)?;
             d.max_id = d.max_id.max(src.max_id);
             d.objects.extend(src.objects);
             pos = if cmd == "Append" {
@@ -213,30 +215,28 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
                 index + 1
             };
             ids.splice(pos..pos, more);
+            crate::pages::restore(d, marks)?;
+            if cmd == "Append" {
+                crate::pages::fields(d, &ids)?;
+            }
         }
         "Delete" => {
             ids.remove(index);
             pos = pos.min(ids.len().saturating_sub(1));
+            crate::pages::retain(d, &ids, false)?;
+            return Ok(pos);
         }
         "Extract" => {
             ids = vec![ids[index]];
             pos = 0;
-            for key in [
-                b"Outlines".as_slice(),
-                b"Names",
-                b"AcroForm",
-                b"OpenAction",
-                b"PageLabels",
-                b"StructTreeRoot",
-            ] {
-                d.catalog_mut()?.remove(key);
-            }
+            crate::pages::retain(d, &ids, true)?;
+            return Ok(pos);
         }
         "Duplicate" => {
-            let page = d.get_dictionary(ids[index])?.clone();
-            let id = d.add_object(page);
+            let id = crate::pages::duplicate(d, ids[index])?;
             pos += 1;
             ids.insert(pos, id);
+            crate::pages::fields(d, &ids)?;
         }
         "Earlier" | "Later" => {
             pos = if cmd == "Earlier" {

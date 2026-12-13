@@ -20,7 +20,7 @@ You can also drop a document onto the executable. Use Windows with DirectX 12 su
 |---|---|
 | Home | Use the page panel or the page number. Select Continuous, Two pages or Slide show. With Select active, drag over text to copy it. Capture copies an image. Use Properties or Attachments to edit file details. |
 | Edit | Enter text to find. Select Find next. Replace changes matches within supported text runs on the page. To add text, select Text, enter the words and click the page. Select Image and drag to place a file. Use Edit images for existing images. |
-| Annotate | Drag to highlight, underline, strike out or draw. To add a note, enter a comment and drag a box. Open Comments to edit, reply or remove. Pen marks, shapes and stamps become page content. |
+| Annotate | Drag to highlight, underline, strike out or draw. To add a note, enter a comment and drag a box. Open Comments to edit, reply or remove. Use Comments to change the style of a KamiPDF drawing. Stamps become page content. |
 | Pages | Rotate, move, duplicate, crop or delete a page. Append a file, or select Merge all to join the tabs in order. Use Extract to save a range to one PDF. Split creates a numbered PDF for each page. |
 | Convert | Export the current page as PNG or JPEG, or convert document text. Compress keeps image quality by default. To reduce the size of RGB photos, select Compress photos and set Image quality. A lower value can remove detail. Flatten and Clean scan create image-only copies. |
 | Forms | Select a field in the left panel. Enter a value or select a state. Select Apply. To create a field, select Text field or Check box, enter a unique name, then drag on the page. |
@@ -43,6 +43,12 @@ Use page numbers such as `1, 3-5` or enter `all`. An empty range uses the curren
 For headers and footers, enter text such as `Page {page} of {total}` in Edit. Set the first number. Clear layers removes headers, footers and watermarks made with these tools. It does not remove other page content.
 
 Print sends page images to the Windows print dialog. For multiple documents, select **Pages → Print all tabs**. The page numbers count from the first page of the first tab. For a new sheet layout, select Pages, select the layout and select Make sheets. Check the new tab. Then press Ctrl+P. For a booklet, use landscape paper and set the printer for two-sided printing. Flatten a copy first if the source has annotations. The poster layout uses four sheets per page.
+
+### Draw and change a shape
+
+1. Select **Annotate** and choose Pen, Line, Arrow, Box or Ellipse.
+2. Set the colour, width and opacity. Select Dashed for a broken line. Use Fill for boxes and ellipses. Enter an author name only if you want to include it in the PDF.
+3. Draw on the page. To make a change, select **Comments** and select the drawing. Change the settings and select **Update style**. Use **Remove** to delete the drawing.
 
 ### Edit a text block
 
@@ -75,7 +81,9 @@ The check supports a single detached CMS signature in the KamiPDF profile. It ch
 
 - Open a TXT, DOCX or XLSX file to import standard English text. Check the result. Images, formatting and formulas do not transfer.
 - Open a PPTX file to import simple text boxes and supported embedded pictures. Check each slide. Fonts and positions can change. The app does not import charts, master backgrounds or animations.
-- Word exports editable paragraphs. Excel puts page numbers and text lines into two columns. Slides exports page images. These tools do not recreate Office layout or tables.
+- Select **Convert → Office options**. Word can export editable paragraphs or one picture per page. Slides exports page images.
+- Excel can use one worksheet for all pages or one worksheet per page. **Detect columns per page** uses text positions to estimate the cells. Check the results before use. The app keeps the values as text. It does not create formulas.
+- Use Batch ZIP for multiple PNG or JPEG files. The quality slider controls JPEG output. The PNG and JPEG buttons save the current page.
 - For multiple files, open the files in tabs. Select Convert. Choose the format beside All tabs. Select Batch ZIP. The range applies to each tab. Compress uses each complete document.
 - To add a link, select Edit, then Link. Enter a page number or an HTTPS URL. Drag a rectangle on the page. Select **Select** and click the link. Review any web address before you open it.
 
@@ -115,9 +123,9 @@ The app checks the release address, size and SHA-256 digest. If GitHub limits AP
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.5.0
+## Limits in 0.6.0
 
-This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
+This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images. Extraction and deletion can reduce nested bookmarks to a single level. Duplicate fields can get new names. Check forms and links after page changes.
 
 The Linux release is pending. See [Feature coverage](FEATURES.md).
 

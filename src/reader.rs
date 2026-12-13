@@ -157,3 +157,62 @@ pub fn bands(hits: &[Area]) -> Vec<Area> {
     }
     out
 }
+impl TextMap {
+    // Infer columns from repeated left edges of runs on horizontal baselines.
+    pub fn table(&self) -> Vec<Vec<String>> {
+        let mut glyphs = self
+            .spans
+            .iter()
+            .filter(|(s, _)| !s.is_empty())
+            .collect::<Vec<_>>();
+        glyphs.sort_by(|a, b| a.1[3].total_cmp(&b.1[3]));
+        let mut rows: Vec<Vec<_>> = vec![];
+        let mut line = -10.;
+        for g in glyphs {
+            let [_, top, _, base] = g.1;
+            if rows.is_empty() || base - line > (base - top) * 0.35 {
+                rows.push(vec![]);
+                line = base;
+            }
+            rows.last_mut().unwrap().push(g);
+        }
+        let mut cells = Vec::new();
+        let mut starts = Vec::<f32>::new();
+        for mut r in rows {
+            r.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+            let mut record = Vec::<(f32, String)>::new();
+            let mut end = -1.;
+            for (s, coords) in r {
+                let left = coords[0];
+                if record.is_empty() || left - end > 0.024 {
+                    record.push((left, String::new()));
+                    if !starts.iter().any(|x| (x - left).abs() < 0.015) {
+                        if starts.len() == 128 {
+                            return vec![];
+                        }
+                        starts.push(left);
+                    }
+                }
+                record.last_mut().unwrap().1.push_str(s);
+                end = coords[2];
+            }
+            cells.push(record)
+        }
+        starts.sort_by(f32::total_cmp);
+        if starts.len().saturating_mul(cells.len()) > 2_000_000 {
+            return vec![];
+        }
+        cells
+            .into_iter()
+            .map(|row| {
+                let mut out = vec![String::new(); starts.len()];
+                for (x, text) in row {
+                    if let Some(i) = starts.iter().position(|v| (x - v).abs() < 0.015) {
+                        out[i].push_str(text.trim());
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+}

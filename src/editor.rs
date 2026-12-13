@@ -52,6 +52,22 @@ fn tabs(ui: &mut Ui, labels: &[&str], active: &mut usize, height: f32) -> bool {
     }
     changed
 }
+fn drawing_style(ui: &mut Ui, s: &mut crate::drawing::Style) {
+    ui.label("Width");
+    ui.add(
+        DragValue::new(&mut s.width)
+            .range(0.5..=24.)
+            .speed(0.2)
+            .suffix(" pt"),
+    );
+    ui.label("Opacity");
+    ui.add(DragValue::new(&mut s.opacity).range(5..=100).suffix("%"));
+    ui.checkbox(&mut s.dashed, "Dashed");
+    ui.checkbox(&mut s.fill, "Fill");
+    if s.fill {
+        ui.color_edit_button_srgb(&mut s.inside);
+    }
+}
 fn shorten(s: &str, len: usize) -> String {
     if s.chars().count() > len {
         format!(
@@ -627,9 +643,18 @@ impl App {
                         if ui.button("Make sheets").on_hover_text("Create a new tab for printing. An empty range uses all pages.").clicked(){self.run(ctx,"Make sheets")}
                         ui.weak("Split and Make sheets default to all pages.");
                     }
-                    if self.section==4||self.section==7{
+                    if self.section==4{
                         self.range_box(ui,"All pages");ui.label("Image quality");ui.add(Slider::new(&mut self.quality,30..=98));
                         if self.section==4{
+                            ui.menu_button("Office options",|ui|{
+                                ui.strong("Word");
+                                ui.radio_value(&mut self.word_pages,false,"Editable paragraphs");
+                                ui.radio_value(&mut self.word_pages,true,"Page pictures");
+                                ui.separator();
+                                ui.strong("Excel");
+                                for (i,title) in ["One sheet","One sheet per page","Detect columns per page"].into_iter().enumerate(){ui.radio_value(&mut self.excel_mode,i,title);}
+                                ui.weak("Check detected columns before use.");
+                            });
                             ui.checkbox(&mut self.lossy,"Compress photos").on_hover_text("Allow JPEG compression of RGB images. Use the quality slider.");ui.separator();ui.label("All tabs");
                             ComboBox::from_id_salt("batch type").selected_text(BATCH[self.batch_format]).show_ui(ui,|ui|{for (i,v) in BATCH.iter().enumerate(){ui.selectable_value(&mut self.batch_format,i,*v);}});
                             if ui.button("Batch ZIP").on_hover_text("Export all open tabs. Compress uses the complete files.").clicked(){self.run(ctx,"Batch ZIP")}
@@ -658,7 +683,12 @@ impl App {
                         ui.add(TextEdit::singleline(&mut self.mark_range).desired_width(96.).hint_text("This page")).on_hover_text("Enter pages such as 1, 3-5 or all.");
                     }
                     if matches!(self.section,1|2|5|7){ui.color_edit_button_srgb(&mut self.color);}
-                    if self.section==2{ui.weak("Drag to mark an area. Select Comments to edit notes or remove annotations.");}
+                    if self.section==2{
+                        if matches!(self.tool,"Pen"|"Box"|"Line"|"Arrow"|"Ellipse"){
+                            drawing_style(ui,&mut self.style);
+                            ui.add(TextEdit::singleline(&mut self.author).desired_width(130.).hint_text("Optional author"));
+                        }else{ui.weak("Drag to mark an area. Select Comments to change a drawing or edit a note.");}
+                    }
                 });
             }
         });
@@ -934,10 +964,21 @@ impl App {
                         {
                             self.entry_id = Some(item.id);
                             self.entry_value = item.value.clone();
+                            if let Some((s, c)) = item.drawing {
+                                self.style = s;
+                                self.color = c;
+                            }
                         }
                         ui.add(Label::new(&item.value).wrap());
                         if selected {
-                            if item.options.is_empty() {
+                            if item.drawing.is_some() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.color_edit_button_srgb(&mut self.color);
+                                    drawing_style(ui, &mut self.style);
+                                });
+                            } else if !forms && item.kind != "Text" {
+                                ui.weak("Select Remove to delete this annotation.");
+                            } else if item.options.is_empty() {
                                 ui.add(
                                     TextEdit::singleline(&mut self.entry_value)
                                         .desired_width(ui.available_width())
@@ -959,6 +1000,8 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 for &cmd in if forms {
                                     &["Apply"][..]
+                                } else if item.drawing.is_some() {
+                                    &["Update style", "Remove"][..]
                                 } else if item.kind == "Text" {
                                     &["Apply", "Reply", "Remove"][..]
                                 } else {
@@ -983,7 +1026,11 @@ impl App {
             });
             if let Some((entry, cmd)) = request {
                 d.edit(|doc, i, page| {
-                    tools::amend(doc, page, &entry, cmd, &self.entry_value)?;
+                    if cmd == "Update style" {
+                        crate::drawing::change(doc, entry.id, self.style, self.color)?;
+                    } else {
+                        tools::amend(doc, page, &entry, cmd, &self.entry_value)?;
+                    }
                     Ok(i)
                 })?;
             }
@@ -1612,6 +1659,10 @@ impl App {
                                         2
                                     };
                                     self.entry_id = Some(item.id);
+                                    if let Some((s, c)) = item.drawing {
+                                        self.style = s;
+                                        self.color = c;
+                                    }
                                     self.entry_value = item.value;
                                     d.records = Some((i, tools::annotations(&file, id)));
                                 }
@@ -1667,10 +1718,32 @@ impl App {
                                 let b = screen(*self.points.last().unwrap());
                                 let area = Rect::from_two_pos(a, b);
                                 let stroke = Stroke::new(
-                                    1.7 * unit,
+                                    if self.tool == "Sign" {
+                                        1.8
+                                    } else {
+                                        self.style.width
+                                    } * unit,
                                     C::from_rgb(self.color[0], self.color[1], self.color[2]),
                                 );
                                 let p = ui.painter_at(rect);
+                                if self.style.fill && matches!(self.tool, "Box" | "Ellipse") {
+                                    let [red, green, blue] = self.style.inside;
+                                    let c = C::from_rgba_unmultiplied(
+                                        red,
+                                        green,
+                                        blue,
+                                        (self.style.opacity as f32 * 2.55) as u8,
+                                    );
+                                    if self.tool == "Box" {
+                                        p.rect_filled(area, 0, c);
+                                    } else {
+                                        p.add(Shape::ellipse_filled(
+                                            area.center(),
+                                            area.size() * 0.5,
+                                            c,
+                                        ));
+                                    }
+                                }
                                 match self.tool {
                                     "Saved ink" => {
                                         let color = self.mark.color;
@@ -1846,6 +1919,17 @@ impl App {
                         for page in chosen {
                             let id = *ids.get(page).context("Missing page.")?;
                             match tool {
+                                "Pen" | "Box" | "Ellipse" | "Line" | "Arrow" => {
+                                    crate::drawing::create(
+                                        doc,
+                                        id,
+                                        tool,
+                                        &pts,
+                                        self.style,
+                                        self.color,
+                                        &self.author,
+                                    )?
+                                }
                                 "Saved ink" => self.mark.place(doc, id, area)?,
                                 "Reflow" => {
                                     let (_, _, block) =

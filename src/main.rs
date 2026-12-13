@@ -3,9 +3,11 @@ mod app;
 mod certificate;
 mod convert;
 mod design;
+mod drawing;
 #[cfg(windows)]
 mod native;
 mod network;
+mod pages;
 mod passages;
 mod pdf;
 #[cfg(windows)]

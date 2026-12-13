@@ -33,6 +33,11 @@ pub fn theme(ctx: &eg::Context, dark: bool) {
         v.widgets.inactive.fg_stroke.color = C::from_rgb(218, 226, 240);
         v.panel_fill = C::from_rgb(30, 37, 51);
         v.window_fill = v.panel_fill;
+        v.extreme_bg_color = C::from_rgb(16, 23, 36);
+        v.widgets.inactive.weak_bg_fill = C::from_rgb(47, 58, 78);
+        v.widgets.inactive.bg_stroke = Stroke::new(1., C::from_rgb(69, 85, 112));
+        v.widgets.hovered.weak_bg_fill = C::from_rgb(52, 72, 108);
+        v.widgets.hovered.bg_stroke = Stroke::new(1., C::from_rgb(135, 173, 255));
     }
     v.selection.bg_fill = BLUE;
     v.selection.stroke = Stroke::new(1., C::WHITE);
@@ -223,7 +228,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             path(&[(6, 9), (12, 3), (18, 9)]);
             path(&[(6, 15), (12, 21), (18, 15)]);
         }
-        "Stamp" | "My marks" => {
+        "Stamp" => {
             path(&[
                 (3, 17),
                 (3, 14),
@@ -371,7 +376,111 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
                 path(&[(11, 21), (22, 21)])
             }
         }
-        "Certificate" | "Verify signature" | "Sign" | "Type signature" | "Fill & sign" => {
+        "Certificate" => {
+            rect(2., 3., 21., 17.);
+            path(&[(5, 7), (16, 7)]);
+            path(&[(5, 11), (10, 11)]);
+            circle(16., 14., 3.5);
+            path(&[(14, 17), (13, 22), (16, 20), (19, 22), (18, 17)]);
+        }
+        "Verify signature" => {
+            path(&[
+                (12, 2),
+                (21, 6),
+                (20, 14),
+                (17, 19),
+                (12, 22),
+                (7, 19),
+                (4, 14),
+                (3, 6),
+                (12, 2),
+            ]);
+            path(&[(7, 11), (11, 15), (17, 9)]);
+        }
+        "Redact page" | "Redact range" => {
+            if name == "Redact range" {
+                rect(2., 2., 16., 17.);
+            }
+            p.rect_filled(
+                Rect::from_min_max(xy(6., 5.), xy(22., 22.)),
+                2,
+                p.ctx().style().visuals.panel_fill,
+            );
+            rect(6., 5., 22., 22.);
+            path(&[(9, 9), (19, 9)]);
+            path(&[(9, 18), (17, 18)]);
+            p.rect_filled(Rect::from_min_max(xy(8., 11.), xy(20., 16.)), 1, c);
+        }
+        "Edit text" => {
+            path(&[(2, 7), (2, 3), (15, 3), (15, 7)]);
+            path(&[(8, 3), (8, 18)]);
+            path(&[(4, 18), (9, 18)]);
+            path(&[(11, 21), (12, 16), (20, 8), (23, 11), (15, 20), (11, 21)]);
+        }
+        "Text field" => {
+            rect(2., 5., 22., 19.);
+            path(&[(6, 2), (10, 2), (10, 22), (6, 22)]);
+            path(&[(10, 2), (14, 2)]);
+            path(&[(10, 22), (14, 22)]);
+        }
+        "Slide show" => {
+            rect(2., 3., 22., 17.);
+            path(&[(12, 17), (12, 21)]);
+            path(&[(7, 21), (17, 21)]);
+            p.add(Shape::convex_polygon(
+                vec![xy(10., 6.), xy(16., 10.), xy(10., 14.)],
+                c,
+                Stroke::NONE,
+            ));
+        }
+        "Header" | "Footer" => {
+            page();
+            let y = if name == "Header" { 6 } else { 18 };
+            path(&[(8, y), (if y == 6 { 13 } else { 17 }, y)]);
+            path(&[(8, 11), (17, 11)]);
+            path(&[(8, 14), (14, 14)]);
+        }
+        "Replace on page" => {
+            path(&[(2, 8), (6, 8), (6, 5), (21, 5), (18, 2)]);
+            path(&[(22, 16), (18, 16), (18, 20), (3, 20), (6, 23)]);
+            txt(p, xy(6., 13.), Align2::CENTER_CENTER, "A", 11. * k, c);
+            txt(p, xy(18., 11.), Align2::CENTER_CENTER, "B", 11. * k, c);
+        }
+        "Remove layers" | "Flatten" => {
+            path(&[(2, 8), (12, 3), (22, 8), (12, 13), (2, 8)]);
+            path(&[(2, 13), (12, 18), (22, 13)]);
+            if name == "Flatten" {
+                path(&[(2, 18), (12, 23), (22, 18)]);
+            } else {
+                path(&[(15, 16), (21, 22)]);
+                path(&[(21, 16), (15, 22)]);
+            }
+        }
+        "Extract" => {
+            rect(3., 8., 16., 22.);
+            path(&[(8, 15), (21, 2), (13, 2)]);
+            path(&[(21, 2), (21, 10)]);
+        }
+        "My marks" => {
+            rect(3., 3., 21., 21.);
+            path(&[(3, 8), (21, 8)]);
+            path(&[(7, 15), (10, 18), (17, 11)]);
+        }
+        "Edit images" => {
+            rect(2., 3., 20., 18.);
+            circle(8., 8., 2.);
+            path(&[(3, 17), (9, 12), (12, 15)]);
+            path(&[(12, 21), (13, 17), (20, 10), (23, 13), (16, 20), (12, 21)]);
+        }
+        "OCR range" | "Searchable copy" => {
+            page();
+            circle(12., 13., 4.);
+            path(&[(15, 16), (21, 22)]);
+            if name == "OCR range" {
+                path(&[(2, 5), (2, 22)])
+            }
+        }
+        "Sign" | "Type signature" | "Fill & sign" => {
             path(&[
                 (2, 17),
                 (6, 12),
@@ -388,7 +497,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             ]);
             path(&[(2, 21), (22, 21)])
         }
-        "Edit text" | "Text" | "Header" | "Footer" => {
+        "Text" => {
             path(&[(4, 8), (4, 4), (20, 4), (20, 8)]);
             path(&[(12, 4), (12, 20)]);
             path(&[(8, 20), (16, 20)])
@@ -451,13 +560,13 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             path(&[(8, 10), (2, 16), (2, 19), (5, 22), (9, 22), (14, 17)]);
             path(&[(8, 16), (16, 8)])
         }
-        "Split" | "Extract" => {
+        "Split" => {
             circle(6., 6., 3.);
             circle(6., 18., 3.);
             path(&[(8, 8), (21, 19)]);
             path(&[(8, 16), (21, 5)])
         }
-        "Full screen" | "Capture" | "OCR" | "OCR area" | "Fit page" | "Slide show" => {
+        "Full screen" | "Capture" | "OCR" | "OCR area" | "Fit page" => {
             for (x, y, h, v) in [
                 (3, 3, 1, 1),
                 (21, 3, -1, 1),
@@ -510,6 +619,7 @@ pub fn button(ui: &mut Ui, name: &str, label: &str, active: bool, compact: bool)
             .max(55.)
     };
     let (r, res) = ui.allocate_exact_size(vec2(w, if compact { 29. } else { 59. }), Sense::click());
+    res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, res.enabled(), name));
     let hover = res.hovered() || res.has_focus();
     if active || hover {
         ui.painter().rect_filled(r, 5, tint(ui));
@@ -520,10 +630,34 @@ pub fn button(ui: &mut Ui, name: &str, label: &str, active: bool, compact: bool)
         primary(ui)
     } else {
         match name {
-            "Delete" | "Delete range" | "Redact page" => RED,
-            "AI" | "OCR" | "Ask AI" | "PowerPoint" => VIOLET,
-            "Excel" | "Image" | "Check box" => TEAL,
-            "Highlight" | "Note" | "PNG" | "JPEG" => ORANGE,
+            "Delete" | "Delete range" | "Redact page" | "Redact range" => {
+                if ui.visuals().dark_mode {
+                    C::from_rgb(255, 132, 143)
+                } else {
+                    RED
+                }
+            }
+            "AI" | "OCR" | "Ask AI" | "PowerPoint" => {
+                if ui.visuals().dark_mode {
+                    C::from_rgb(192, 161, 255)
+                } else {
+                    VIOLET
+                }
+            }
+            "Excel" | "Image" | "Check box" | "Verify signature" => {
+                if ui.visuals().dark_mode {
+                    C::from_rgb(92, 216, 184)
+                } else {
+                    TEAL
+                }
+            }
+            "Highlight" | "Note" | "PNG" | "JPEG" => {
+                if ui.visuals().dark_mode {
+                    C::from_rgb(248, 177, 106)
+                } else {
+                    ORANGE
+                }
+            }
             "Word" | "Open" | "New" | "Save as" | "Text" | "Pen" | "Sign" => primary(ui),
             _ => ink(ui),
         }

@@ -32,12 +32,12 @@ fn rels(list: &[(&str, String)]) -> String {
 }
 pub fn export(b: &Bytes, cmd: &str, pages: &[usize]) -> Result<Vec<u8>> {
     let d = lopdf::Document::load_mem(b)?;
-    let strings = if cmd == "PowerPoint" {
+    let strings = if matches!(cmd, "Word pages" | "PowerPoint") {
         vec![]
     } else {
         let v = pages
             .iter()
-            .map(|i| d.extract_text(&[*i as u32 + 1]))
+            .map(|i| d.extract_text_with_limit(&[*i as u32 + 1], 16_000_000))
             .collect::<Result<Vec<_>, _>>()?;
         ensure!(
             v.iter().any(|s| !s.trim().is_empty()),
@@ -76,21 +76,75 @@ pub fn export(b: &Bytes, cmd: &str, pages: &[usize]) -> Result<Vec<u8>> {
             add(&mut z,"word/document.xml",s+"</w:body></w:document>")?;
             "word/document.xml"
         }
-        "Excel"=>{
-            let mut s=format!(r#"<worksheet xmlns="{NS}/spreadsheetml/2006/main"><cols><col min="2" max="2" width="90" customWidth="1"/></cols><sheetData>"#);
-            let mut row=0;
-            for (i,v) in pages.iter().zip(&strings){
-                for line in v.lines(){
-                    row+=1;
-                    ensure!(row<=1048576 && line.encode_utf16().count()<=32767,"This text exceeds the Excel cell or row limit.");
-                    s+=&format!(r#"<row r="{row}"><c r="A{row}"><v>{}</v></c><c r="B{row}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c></row>"#,i+1,escape(line));
+        "Excel"|"Excel sheets"|"Excel tables"=>{
+            let per_page=cmd!="Excel";
+            let mut workbook=format!(r#"<workbook xmlns="{NS}/spreadsheetml/2006/main" xmlns:r="{NS}/officeDocument/2006/relationships"><sheets>"#);
+            let mut links=vec![];
+            part("xl/workbook.xml","spreadsheetml.sheet.main");
+            for sheet in 0..if per_page{pages.len()}else{1}{
+                let num=sheet+1;
+                let name=if per_page{format!("Page {}",pages[sheet]+1)}else{"Pages".into()};
+                workbook+=&format!(r#"<sheet name="{name}" sheetId="{num}" r:id="rId{num}"/>"#);
+                links.push(("worksheet",format!("worksheets/sheet{num}.xml")));
+                let mut s=format!(r#"<worksheet xmlns="{NS}/spreadsheetml/2006/main">"#);
+                if cmd=="Excel tables"{s+=r#"<cols><col min="1" max="128" width="22" customWidth="1"/></cols>"#}
+                else{s+=r#"<cols><col min="2" max="2" width="90" customWidth="1"/></cols>"#}
+                s+="<sheetData>";
+                let mut row=0;
+                for (k,(&i,v)) in pages.iter().zip(&strings).enumerate(){
+                    if per_page&&k!=sheet{continue}
+                    let table=if cmd=="Excel tables"{crate::reader::TextMap::read(b,i)?.table()}else{vec![]};
+                    if !table.is_empty(){
+                        for record in table{
+                            row+=1;s+=&format!(r#"<row r="{row}">"#);
+                            for (n,value) in record.into_iter().enumerate(){
+                                ensure!(value.encode_utf16().count()<=32767,"Text exceeds the Excel cell limit.");
+                                if !value.trim().is_empty(){
+                                    let mut key=String::new();let mut col=n+1;
+                                    while col>0{key.insert(0,(b'A'+((col-1)%26)as u8)as char);col=(col-1)/26;}
+                                    s+=&format!(r#"<c r="{key}{row}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,escape(&value));
+                                }
+                            }
+                            s+="</row>";
+                        }
+                    }else{
+                        for line in v.lines(){
+                            row+=1;
+                            ensure!(row<=1048576 && line.encode_utf16().count()<=32767,"This text exceeds the Excel cell or row limit.");
+                            s+=&format!(r#"<row r="{row}"><c r="A{row}"><v>{}</v></c><c r="B{row}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c></row>"#,i+1,escape(line));
+                        }
+                    }
                 }
+                let path=format!("xl/worksheets/sheet{num}.xml");
+                part(&path,"spreadsheetml.worksheet");
+                add(&mut z,&path,s+"</sheetData></worksheet>")?;
             }
-            part("xl/workbook.xml","spreadsheetml.sheet.main");part("xl/worksheets/sheet1.xml","spreadsheetml.worksheet");
-            add(&mut z,"xl/workbook.xml",format!(r#"<workbook xmlns="{NS}/spreadsheetml/2006/main" xmlns:r="{NS}/officeDocument/2006/relationships"><sheets><sheet name="Pages" sheetId="1" r:id="rId1"/></sheets></workbook>"#))?;
-            add(&mut z,"xl/_rels/workbook.xml.rels",rels(&[("worksheet","worksheets/sheet1.xml".into())]))?;
-            add(&mut z,"xl/worksheets/sheet1.xml",s+"</sheetData></worksheet>")?;
+            add(&mut z,"xl/workbook.xml",workbook+"</sheets></workbook>")?;
+            add(&mut z,"xl/_rels/workbook.xml.rels",rels(&links))?;
             "xl/workbook.xml"
+        }
+        "Word pages"=>{
+            let mut s=format!(r#"<w:document xmlns:w="{NS}/wordprocessingml/2006/main" xmlns:r="{NS}/officeDocument/2006/relationships" xmlns:wp="{NS}/drawingml/2006/wordprocessingDrawing" xmlns:a="{NS}/drawingml/2006/main" xmlns:pic="{NS}/drawingml/2006/picture"><w:body>"#);
+            let mut links=vec![];
+            let mut total=0;
+            for (n,&page) in pages.iter().enumerate(){
+                let img=pdf::render(b,page,1800.)?;
+                let scale=(6_950_000./img.width() as f64).min(9_100_000./img.height() as f64);
+                let (w,h)=((img.width() as f64*scale)as u32,(img.height()as f64*scale)as u32);
+                let seq=n+1;
+                let mut png=Cursor::new(vec![]);
+                img.write_to(&mut png,image::ImageFormat::Png)?;
+                total+=png.get_ref().len();
+                ensure!(total<=350_000_000,"Select fewer pages.");
+                add(&mut z,&format!("word/media/page{seq}.png"),png.get_ref())?;
+                links.push(("image",format!("media/page{seq}.png")));
+                let br=if n==0{""}else{"<w:pageBreakBefore/>"};
+                s+=&format!(r#"<w:p><w:pPr>{br}<w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing><wp:inline><wp:extent cx="{w}" cy="{h}"/><wp:docPr id="{seq}" name="Page {seq}"/><a:graphic><a:graphicData uri="{NS}/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{seq}" name="Page {seq}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId{seq}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#);
+            }
+            part("word/document.xml","wordprocessingml.document.main");
+            add(&mut z,"word/_rels/document.xml.rels",rels(&links))?;
+            add(&mut z,"word/document.xml",s+r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="540" w:bottom="540" w:left="540" w:right="540" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>"#)?;
+            "word/document.xml"
         }
         "PowerPoint"=>{
             let ns=format!(r#"xmlns:p="{NS}/presentationml/2006/main" xmlns:a="{NS}/drawingml/2006/main" xmlns:r="{NS}/officeDocument/2006/relationships""#);
@@ -273,8 +327,11 @@ pub fn batch(
 ) -> Result<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let ext = match kind {
-        "Word" => "docx",
-        "Excel" => "xlsx",
+        "Word" | "Word pages" => "docx",
+        "Excel" | "Excel sheets" | "Excel tables" => "xlsx",
+        "RTF" => "rtf",
+        "HTML" => "html",
+        "XML" => "xml",
         "PowerPoint" => "pptx",
         "Compress" => "pdf",
         "PNG" => "png",
@@ -319,7 +376,11 @@ pub fn batch(
                 if kind == "PNG" {
                     img.write_to(&mut buf, image::ImageFormat::Png)?
                 } else {
-                    img.to_rgb8().write_to(&mut buf, image::ImageFormat::Jpeg)?
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(
+                        &mut buf,
+                        quality.unwrap_or(85).clamp(30, 98),
+                    )
+                    .encode_image(&img.to_rgb8())?
                 }
                 write(&format!("{prefix}-{:04}.{ext}", p + 1), buf.get_ref())?;
             }

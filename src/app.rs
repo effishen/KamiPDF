@@ -17,7 +17,7 @@ use std::{
     },
     time::Duration,
 };
-const BATCH: [&str; 7] = [
+const BATCH: [&str; 10] = [
     "Compress",
     "Word",
     "Excel",
@@ -25,6 +25,9 @@ const BATCH: [&str; 7] = [
     "Text file",
     "PNG",
     "JPEG",
+    "RTF",
+    "HTML",
+    "XML",
 ];
 const SHEETS: [&str; 7] = [
     "2 per sheet",
@@ -327,6 +330,10 @@ struct SignerForm {
 }
 #[derive(Default)]
 pub struct App {
+    word_pages: bool,
+    excel_mode: usize,
+    style: crate::drawing::Style,
+    author: String,
     signer: Option<SignerForm>,
     matches: Option<(String, Vec<crate::passages::Passage>, Bytes)>,
     citations: Vec<usize>,
@@ -646,6 +653,13 @@ impl App {
         self.section = 0;
         self.say("Closed.");
     }
+    fn office_mode(&self, command: &'static str) -> &'static str {
+        match command {
+            "Excel" => ["Excel", "Excel sheets", "Excel tables"][self.excel_mode],
+            "Word" if self.word_pages => "Word pages",
+            _ => command,
+        }
+    }
     fn file(&mut self, what: &'static str, path: PathBuf) -> Result<()> {
         if what == "Open" {
             self.open(path);
@@ -696,9 +710,9 @@ impl App {
                 .collect::<Vec<_>>();
             let raw = convert::batch(
                 &docs,
-                BATCH[self.batch_format],
+                self.office_mode(BATCH[self.batch_format]),
                 &self.range,
-                self.lossy.then_some(self.quality),
+                (self.lossy || BATCH[self.batch_format] == "JPEG").then_some(self.quality),
             )?;
             network::write_new(&path, &raw)?;
             self.say(format!("Saved {} documents to a ZIP file.", docs.len()));
@@ -737,6 +751,8 @@ impl App {
             self.say("Added the pages.");
             return Ok(());
         }
+        let exported = self.office_mode(what);
+        let jpeg_quality = self.quality.clamp(30, 98);
         let pw = std::mem::take(&mut self.password);
         let range = self.range.clone();
         let owner = std::mem::take(&mut self.owner);
@@ -757,7 +773,7 @@ impl App {
                     doc.n,
                     i,
                 )?;
-                Arc::new(convert::export(&bytes, what, &pages)?)
+                Arc::new(convert::export(&bytes, exported, &pages)?)
             }
             "PNG" | "JPEG" => {
                 let mut buf = std::io::Cursor::new(vec![]);
@@ -765,9 +781,8 @@ impl App {
                 if what == "PNG" {
                     image.write_to(&mut buf, image::ImageFormat::Png)?
                 } else {
-                    image
-                        .to_rgb8()
-                        .write_to(&mut buf, image::ImageFormat::Jpeg)?
+                    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, jpeg_quality)
+                        .encode_image(&image.to_rgb8())?
                 }
                 Arc::new(buf.into_inner())
             }
@@ -832,9 +847,10 @@ impl App {
             .iter()
             .map(|d| (d.name.clone(), d.bytes.clone()))
             .collect::<Vec<_>>();
-        let fmt = BATCH[self.batch_format];
+        let fmt = self.office_mode(BATCH[self.batch_format]);
+        let cmd = self.office_mode(cmd);
         let s = self.range.clone();
-        let quality = self.lossy.then_some(self.quality);
+        let quality = (self.lossy || (cmd == "Batch ZIP" && fmt == "JPEG")).then_some(self.quality);
         let d = self.doc()?;
         let (b, n, index) = (d.bytes.clone(), d.n, d.index);
         self.task(ctx, "Preparing output…", move || {
@@ -1378,11 +1394,16 @@ impl App {
             }
             "Dark mode" => self.dark = !self.dark,
             "First" => {
-                self.doc()?.index = 0;
+                let d = self.doc()?;
+                d.hits.clear();
+                d.search = None;
+                d.index = 0;
                 self.page_num.clear();
             }
             "Last" => {
                 let doc = self.doc()?;
+                doc.hits.clear();
+                doc.search = None;
                 doc.index = doc.n - 1;
                 self.page_num.clear();
             }
