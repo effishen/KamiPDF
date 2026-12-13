@@ -17,7 +17,9 @@ impl Drop for Printer {
         }
     }
 }
-pub fn send(b: &pdf::Bytes, index: usize, count: usize) -> Result<bool> {
+pub fn send(files: &[(pdf::Bytes, usize)], index: usize) -> Result<bool> {
+    let counts = files.iter().map(|p| p.1).collect::<Vec<_>>();
+    let count: usize = counts.iter().sum();
     ensure!(count <= 65535, "Print a smaller file.");
     // PrintDlgW allocates two global blocks. Release them even if the user cancels.
     unsafe {
@@ -64,8 +66,12 @@ pub fn send(b: &pdf::Bytes, index: usize, count: usize) -> Result<bool> {
         info.lpszDocName = title.as_ptr();
         ensure!(StartDocW(dc, &info) > 0, "Cannot start the print job.");
         job.active = true;
-        for i in first..=last {
-            let mut im = pdf::render(b, i - 1, (w as f32).min(2500.))?;
+        for (offset, (doc, p)) in crate::tools::print_order(&counts, first, last)?
+            .into_iter()
+            .enumerate()
+        {
+            let i = first + offset;
+            let mut im = pdf::render(&files[doc].0, p, (w as f32).min(2500.))?;
             let (iw, ih) = (im.width() as i32, im.height() as i32);
             let factor = (w as f32 / iw as f32).min(h as f32 / ih as f32);
             let (dw, dh) = ((iw as f32 * factor) as i32, (ih as f32 * factor) as i32);

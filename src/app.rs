@@ -1,5 +1,7 @@
 #[path = "editor.rs"]
 mod editor;
+#[path = "marks.rs"]
+mod marks;
 use crate::{convert, design::*, reader, tools};
 use crate::{
     network::{self, Release},
@@ -303,6 +305,7 @@ impl Tab {
 enum Job {
     #[cfg(windows)]
     Done(&'static str),
+    Export(PathBuf, Vec<u8>),
     Copy(Bytes, &'static str),
     Scanned(Bytes, String),
     Answer(String),
@@ -313,6 +316,8 @@ enum Job {
 }
 #[derive(Default)]
 pub struct App {
+    pad: Option<marks::Pad>,
+    mark: marks::Mark,
     settings: bool,
     #[cfg(windows)]
     speech: Option<mpsc::Sender<()>>,
@@ -337,6 +342,8 @@ pub struct App {
     range: String,
     start: usize,
     quality: u8,
+    lossy: bool,
+    share: bool,
     entry_value: String,
     entry_id: Option<lopdf::ObjectId>,
     continuous: bool,
@@ -497,6 +504,10 @@ impl App {
         match item?? {
             #[cfg(windows)]
             Job::Done(message) => self.say(message),
+            Job::Export(path, data) => {
+                network::write_new(&path, &data)?;
+                self.say(format!("Saved {} bytes to {}", data.len(), path.display()));
+            }
             Job::Copy(b, name) => {
                 self.add(name.into(), b)?;
                 self.doc()?.dirty = true;
@@ -644,7 +655,12 @@ impl App {
                 .iter()
                 .map(|d| (d.name.clone(), d.bytes.clone()))
                 .collect::<Vec<_>>();
-            let raw = convert::batch(&docs, BATCH[self.batch_format], &self.range)?;
+            let raw = convert::batch(
+                &docs,
+                BATCH[self.batch_format],
+                &self.range,
+                self.lossy.then_some(self.quality),
+            )?;
             network::write_new(&path, &raw)?;
             self.say(format!("Saved {} documents to a ZIP file.", docs.len()));
             return Ok(());
@@ -685,6 +701,7 @@ impl App {
         let pw = std::mem::take(&mut self.password);
         let range = self.range.clone();
         let owner = std::mem::take(&mut self.owner);
+        let quality = self.lossy.then_some(self.quality);
         let allow = self.deny.map(|v| !v);
         let doc = self.doc()?;
         let bytes = doc.bytes.clone();
@@ -748,13 +765,8 @@ impl App {
                 self.say(format!("Saved {} files.", files.len()));
                 return Ok(());
             }
-            "Compress" => {
-                let mut d = lopdf::Document::load_mem(&bytes)?;
-                d.prune_objects();
-                d.compress();
-                let out = pdf::encode(d)?;
-                if out.len() < bytes.len() { out } else { bytes }
-            }
+            "Compress" => convert::compress(&bytes, quality)?,
+            "Mail draft" => Arc::new(convert::email(&bytes, &doc.name)?),
             "Encrypt copy" => pdf::protect(lopdf::Document::load_mem(&bytes)?, &pw, &owner, allow)?,
             _ => bail!("Unknown file command."),
         };
@@ -775,12 +787,36 @@ impl App {
         ));
         Ok(())
     }
+    fn export_job(&mut self, ctx: &eg::Context, cmd: &'static str, path: PathBuf) -> Result<()> {
+        let docs = self
+            .docs
+            .iter()
+            .map(|d| (d.name.clone(), d.bytes.clone()))
+            .collect::<Vec<_>>();
+        let fmt = BATCH[self.batch_format];
+        let s = self.range.clone();
+        let quality = self.lossy.then_some(self.quality);
+        let d = self.doc()?;
+        let (b, n, index) = (d.bytes.clone(), d.n, d.index);
+        self.task(ctx, "Preparing output…", move || {
+            let data = match cmd {
+                "Batch ZIP" => convert::batch(&docs, fmt, &s, quality)?,
+                "Compress" => convert::compress(&b, quality)?.as_ref().clone(),
+                _ => convert::export(
+                    &b,
+                    cmd,
+                    &tools::range(if s.trim().is_empty() { "all" } else { &s }, n, index)?,
+                )?,
+            };
+            Ok(Job::Export(path, data))
+        })
+    }
     fn action(&mut self, ctx: &eg::Context, cmd: &'static str) -> Result<()> {
         match cmd {
-            "Save image" | "Replace image" | "Add file" | "Save file" | "Batch ZIP" | "Word"
-            | "Excel" | "PowerPoint" | "HTML" | "XML" | "RTF" | "Image" | "Image sign"
-            | "Split" | "Open" | "Append" | "Save as" | "Text file" | "PNG" | "JPEG"
-            | "Extract" | "Compress" | "Encrypt copy" => {
+            "Mail draft" | "Save image" | "Replace image" | "Add file" | "Save file"
+            | "Batch ZIP" | "Word" | "Excel" | "PowerPoint" | "HTML" | "XML" | "RTF" | "Image"
+            | "Image sign" | "Split" | "Open" | "Append" | "Save as" | "Text file" | "PNG"
+            | "JPEG" | "Extract" | "Compress" | "Encrypt copy" => {
                 if cmd != "Open" {
                     self.doc()?;
                 }
@@ -788,6 +824,7 @@ impl App {
                     "Open" | "Append" | "Image" | "Image sign" | "Add file" | "Replace image" => "",
                     "Save image" => "png",
                     "Batch ZIP" => "zip",
+                    "Mail draft" => "eml",
                     "Save file" => "bin",
                     "Word" => "docx",
                     "Excel" => "xlsx",
@@ -802,7 +839,22 @@ impl App {
                 };
                 if cfg!(windows) {
                     if let Some(path) = choose(ext) {
-                        self.file(cmd, path)?
+                        if matches!(
+                            cmd,
+                            "Batch ZIP"
+                                | "Compress"
+                                | "Word"
+                                | "PowerPoint"
+                                | "Excel"
+                                | "Text file"
+                                | "RTF"
+                                | "HTML"
+                                | "XML"
+                        ) {
+                            self.export_job(ctx, cmd, path)?
+                        } else {
+                            self.file(cmd, path)?
+                        }
                     }
                 } else {
                     self.path.clear();
@@ -848,9 +900,17 @@ impl App {
             "New" => self.add("Untitled.pdf".into(), pdf::encode(pdf::blank())?)?,
             "Close" => self.close(false),
             #[cfg(windows)]
-            "Print" => {
-                let d = self.doc()?;
-                if crate::print::send(&d.bytes, d.index, d.n)? {
+            "Print" | "Print all tabs" => {
+                let (docs, index) = if cmd == "Print" {
+                    let d = self.doc()?;
+                    (vec![(d.bytes.clone(), d.n)], d.index)
+                } else {
+                    (
+                        self.docs.iter().map(|d| (d.bytes.clone(), d.n)).collect(),
+                        0,
+                    )
+                };
+                if crate::print::send(&docs, index)? {
                     self.say("Sent to the print queue.");
                 } else {
                     self.say("Print cancelled.");
@@ -1066,7 +1126,9 @@ impl App {
                 }
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
             }
+            "My marks" => self.pad = Some(marks::Pad::new(self.section == 2)?),
             "Settings" => self.settings = true,
+            "Share" => self.share = true,
             "Edit images" => {
                 let d = self.doc()?;
                 let file = lopdf::Document::load_mem(&d.bytes)?;
@@ -1295,6 +1357,8 @@ impl App {
         if self.confirm.is_none()
             && self.dialog.is_none()
             && !self.settings
+            && self.pad.is_none()
+            && !self.share
             && self.image_menu.is_none()
             && self.web_target.is_none()
             && self.proposal.is_none()
@@ -1407,7 +1471,23 @@ impl App {
                 ui.label("Enter the full file path.");
                 ui.text_edit_singleline(&mut self.path);
                 if ui.button("Continue").clicked() {
-                    let r = self.file(cmd, self.path.clone().into());
+                    let path = self.path.clone().into();
+                    let r = if matches!(
+                        cmd,
+                        "Batch ZIP"
+                            | "Compress"
+                            | "Word"
+                            | "PowerPoint"
+                            | "Excel"
+                            | "Text file"
+                            | "RTF"
+                            | "HTML"
+                            | "XML"
+                    ) {
+                        self.export_job(ctx, cmd, path)
+                    } else {
+                        self.file(cmd, path)
+                    };
                     self.dialog = None;
                     self.handle(r);
                 }

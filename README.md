@@ -22,7 +22,7 @@ You can also drop a document onto the executable. Use Windows with DirectX 12 su
 | Edit | Enter text to find. Select Find next. Replace changes matches within supported text runs on the page. To add text, select Text, enter the words and click the page. Select Image and drag to place a file. Use Edit images for existing images. |
 | Annotate | Drag to highlight, underline, strike out or draw. To add a note, enter a comment and drag a box. Open Comments to edit, reply or remove. Pen marks, shapes and stamps become page content. |
 | Pages | Rotate, move, duplicate, crop or delete a page. Append a file, or select Merge all to join the tabs in order. Use Extract to save a range to one PDF. Split creates a numbered PDF for each page. |
-| Convert | Export the current page as PNG or JPEG, or convert document text. Compress uses stream compression. The size can stay the same. Flatten and Clean scan create image-only copies. |
+| Convert | Export the current page as PNG or JPEG, or convert document text. Compress keeps image quality by default. To reduce the size of RGB photos, select Compress photos and set Image quality. A lower value can remove detail. Flatten and Clean scan create image-only copies. |
 | Forms | Select a field in the left panel. Enter a value or select a state. Select Apply. To create a field, select Text field or Check box, enter a unique name, then drag on the page. |
 | Protect & Sign | Use Encrypt copy with a password of 8 to 100 bytes. Select Sign to draw, Type signature for text, or Image sign to place a file. These are visual marks only. |
 | AI | Set the server and model. Enter your question. Review the destination and page range before you send. |
@@ -42,11 +42,18 @@ Use page numbers such as `1, 3-5` or enter `all`. An empty range uses the curren
 
 For headers and footers, enter text such as `Page {page} of {total}` in Edit. Set the first number. Clear layers removes headers, footers and watermarks made with these tools. It does not remove other page content.
 
-Print sends page images to the Windows print dialog. For a new sheet layout, select Pages, select the layout and select Make sheets. Check the new tab. Then press Ctrl+P. For a booklet, use landscape paper and set the printer for two-sided printing. Flatten a copy first if the source has annotations. The poster layout uses four sheets per page.
+Print sends page images to the Windows print dialog. For multiple documents, select **Pages → Print all tabs**. The page numbers count from the first page of the first tab. For a new sheet layout, select Pages, select the layout and select Make sheets. Check the new tab. Then press Ctrl+P. For a booklet, use landscape paper and set the printer for two-sided printing. Flatten a copy first if the source has annotations. The poster layout uses four sheets per page.
+
+### Sign and share
+
+- Select **My marks** in Annotate, Protect & Sign or Forms. Type text, choose a stamp or draw a signature. Select **Use on page**. Click to place text or drag a box for ink.
+- To keep a mark, enter a name and select **Save unencrypted copy**. This writes a mark file in Data beside the app. Anyone with access to this file can copy the mark. Use **Load** to reuse a mark or **Delete** to remove it.
+- Select **Share → Save mail draft** to create an EML file with the current PDF attached. The attachment includes unsaved changes and has no password. KamiPDF does not send the message.
 
 ### Conversion
 
-- Open a TXT, DOCX, XLSX or PPTX file to import standard English text. Check the result for missing content. Images, formatting and formulas do not transfer. A slide with only images has no text to import.
+- Open a TXT, DOCX or XLSX file to import standard English text. Check the result. Images, formatting and formulas do not transfer.
+- Open a PPTX file to import simple text boxes and supported embedded pictures. Check each slide. Fonts and positions can change. The app does not import charts, master backgrounds or animations.
 - Word exports editable paragraphs. Excel puts page numbers and text lines into two columns. Slides exports page images. These tools do not recreate Office layout or tables.
 - For multiple files, open the files in tabs. Select Convert. Choose the format beside All tabs. Select Batch ZIP. The range applies to each tab. Compress uses each complete document.
 - To add a link, select Edit, then Link. Enter a page number or an HTTPS URL. Drag a rectangle on the page. Select **Select** and click the link. Review any web address before you open it.
@@ -85,7 +92,7 @@ The app checks the release address, size and SHA-256 digest. If GitHub limits AP
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.3.0
+## Limits in 0.4.0
 
 This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. The editor does not reflow paragraphs. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
 

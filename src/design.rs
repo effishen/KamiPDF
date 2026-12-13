@@ -148,6 +148,13 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
                 p.line_segment([xy(9., if x == 9. { 6. } else { 12. }), xy(x, y)], a);
             }
         }
+        "Share" => {
+            path(&[(7, 11), (16, 6)]);
+            path(&[(7, 13), (16, 18)]);
+            circle(5., 12., 2.8);
+            circle(18., 5., 2.8);
+            circle(18., 19., 2.8);
+        }
         "Read aloud" => {
             path(&[(3, 9), (7, 9), (12, 4), (12, 20), (7, 15), (3, 15), (3, 9)]);
             path(&[(16, 9), (17, 12), (16, 15)]);
@@ -216,7 +223,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             path(&[(6, 9), (12, 3), (18, 9)]);
             path(&[(6, 15), (12, 21), (18, 15)]);
         }
-        "Stamp" => {
+        "Stamp" | "My marks" => {
             path(&[
                 (3, 17),
                 (3, 14),

@@ -94,7 +94,22 @@ pub fn export(b: &Bytes, cmd: &str, pages: &[usize]) -> Result<Vec<u8>> {
         }
         "PowerPoint"=>{
             let ns=format!(r#"xmlns:p="{NS}/presentationml/2006/main" xmlns:a="{NS}/drawingml/2006/main" xmlns:r="{NS}/officeDocument/2006/relationships""#);
-            let mut s=format!(r#"<p:presentation {ns}><p:sldIdLst>"#);
+            let master=pages.len()+1;
+            let mut s=format!(r#"<p:presentation {ns}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId{master}"/></p:sldMasterIdLst><p:sldIdLst>"#);
+            let blank=r#"<p:cSld name="Blank"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>"#;
+            part("ppt/slideMasters/slideMaster1.xml","presentationml.slideMaster");
+            part("ppt/slideLayouts/slideLayout1.xml","presentationml.slideLayout");
+            part("ppt/theme/theme1.xml","theme");
+            add(&mut z,"ppt/slideMasters/slideMaster1.xml",format!(r#"<p:sldMaster {ns}>{blank}<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>"#))?;
+            add(&mut z,"ppt/slideLayouts/slideLayout1.xml",format!(r#"<p:sldLayout {ns} type="blank" preserve="1">{blank}</p:sldLayout>"#))?;
+            add(&mut z,"ppt/slideMasters/_rels/slideMaster1.xml.rels",rels(&[("slideLayout","../slideLayouts/slideLayout1.xml".into()),("theme","../theme/theme1.xml".into())]))?;
+            add(&mut z,"ppt/slideLayouts/_rels/slideLayout1.xml.rels",rels(&[("slideMaster","../slideMasters/slideMaster1.xml".into())]))?;
+            let colors=["dk1","lt1","dk2","lt2","accent1","accent2","accent3","accent4","accent5","accent6","hlink","folHlink"].into_iter().zip(["000000","FFFFFF","233348","EFF4FF","2852DA","0B8578","DC6050","5C7995","784AC5","FFAD53","204FDC","7745B0"]).map(|(k,c)|format!(r#"<a:{k}><a:srgbClr val="{c}"/></a:{k}>"#)).collect::<String>();
+            let fonts=["majorFont","minorFont"].iter().map(|n|format!(r#"<a:{n}><a:latin typeface="Arial"/><a:ea typeface=""/><a:cs typeface=""/></a:{n}>"#)).collect::<String>();
+            let fill=r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>"#.repeat(3);
+            let lines=r#"<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>"#.repeat(3);
+            let fx="<a:effectStyle><a:effectLst/></a:effectStyle>".repeat(3);
+            add(&mut z,"ppt/theme/theme1.xml",format!(r#"<a:theme xmlns:a="{NS}/drawingml/2006/main" name="KamiPDF"><a:themeElements><a:clrScheme name="KamiPDF">{colors}</a:clrScheme><a:fontScheme name="KamiPDF">{fonts}</a:fontScheme><a:fmtScheme name="KamiPDF"><a:fillStyleLst>{fill}</a:fillStyleLst><a:lnStyleLst>{lines}</a:lnStyleLst><a:effectStyleLst>{fx}</a:effectStyleLst><a:bgFillStyleLst>{fill}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#))?;
             let mut links=vec![];
             let (sw,sh)=(9144000.,6858000.);
             for (idx,p) in pages.iter().enumerate(){
@@ -108,9 +123,10 @@ pub fn export(b: &Bytes, cmd: &str, pages: &[usize]) -> Result<Vec<u8>> {
                 add(&mut z,&format!("ppt/media/page{n}.png"),raw.into_inner())?;
                 let slide=format!("slides/slide{n}.xml");links.push(("slide",slide.clone()));
                 part(&format!("ppt/{slide}"),"presentationml.slide");
-                add(&mut z,&format!("ppt/slides/_rels/slide{n}.xml.rels"),rels(&[("image",format!("../media/page{n}.png"))]))?;
+                add(&mut z,&format!("ppt/slides/_rels/slide{n}.xml.rels"),rels(&[("image",format!("../media/page{n}.png")),("slideLayout","../slideLayouts/slideLayout1.xml".into())]))?;
                 add(&mut z,&format!("ppt/{slide}"),format!(r#"<p:sld {ns}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:pic><p:nvPicPr><p:cNvPr id="2" name="Page {n}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld></p:sld>"#))?;
             }
+            links.push(("slideMaster","slideMasters/slideMaster1.xml".into()));
             part("ppt/presentation.xml","presentationml.presentation.main");
             add(&mut z,"ppt/_rels/presentation.xml.rels",rels(&links))?;
             add(&mut z,"ppt/presentation.xml",s+r#"</p:sldIdLst><p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>"#)?;
@@ -137,6 +153,9 @@ fn xml(z: &mut ZipArchive<Cursor<&[u8]>>, name: &str, remaining: &mut usize) -> 
     Ok(s)
 }
 pub fn import(data: &[u8], ext: &str) -> Result<Bytes> {
+    if ext == "pptx" {
+        return crate::slides::import(data);
+    }
     let mut text = String::new();
     if ext == "txt" {
         text = std::str::from_utf8(data)?.to_owned()
@@ -246,7 +265,12 @@ pub fn import(data: &[u8], ext: &str) -> Result<Bytes> {
     pdf::tree(&mut d, &ids)?;
     pdf::encode(d)
 }
-pub fn batch(docs: &[(String, Bytes)], kind: &str, range: &str) -> Result<Vec<u8>> {
+pub fn batch(
+    docs: &[(String, Bytes)],
+    kind: &str,
+    range: &str,
+    quality: Option<u8>,
+) -> Result<Vec<u8>> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let ext = match kind {
         "Word" => "docx",
@@ -302,15 +326,139 @@ pub fn batch(docs: &[(String, Bytes)], kind: &str, range: &str) -> Result<Vec<u8
         } else {
             let name = format!("{prefix}.{ext}");
             if kind == "Compress" {
-                let mut d = lopdf::Document::load_mem(b)?;
-                d.prune_objects();
-                d.compress();
-                let result = pdf::encode(d)?;
-                write(&name, if result.len() < b.len() { &result } else { b })?;
+                write(&name, &compress(b, quality)?)?;
             } else {
                 write(&name, &export(b, kind, &pages)?)?;
             }
         }
     }
     Ok(zip.finish()?.into_inner())
+}
+
+// RFC 2045 MIME body. An explicit draft file keeps the mail handoff offline.
+pub fn email(b: &Bytes, name: &str) -> Result<Vec<u8>> {
+    ensure!(
+        b.len() <= 100_000_000,
+        "Select a PDF smaller than 100 MB for a draft."
+    );
+    let stem = std::path::Path::new(name)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .take(90)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let filename = format!("{stem}.pdf");
+    let boundary = format!("kami-{:032x}", rand::random::<u128>());
+    let mut dst=format!("X-Unsent: 1\r\nSubject: {filename}\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"{boundary}\"\r\n\r\n--{boundary}\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\r\n--{boundary}\r\nContent-Type: application/pdf; name=\"{filename}\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\n\r\n").into_bytes();
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for line in b.chunks(57) {
+        for group in line.chunks(3) {
+            let [a, b, c] = [
+                group[0],
+                group.get(1).copied().unwrap_or(0),
+                group.get(2).copied().unwrap_or(0),
+            ];
+            let char_at = |i: u8| ALPHABET[(i & 63) as usize];
+            dst.push(char_at(a >> 2));
+            dst.push(char_at((a << 4) | (b >> 4)));
+            dst.push(if group.len() > 1 {
+                char_at((b << 2) | (c >> 6))
+            } else {
+                b'='
+            });
+            dst.push(if group.len() > 2 { char_at(c) } else { b'=' });
+        }
+        dst.extend_from_slice(b"\r\n");
+    }
+    dst.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    Ok(dst)
+}
+pub fn compress(b: &Bytes, quality: Option<u8>) -> Result<Bytes> {
+    let mut d = lopdf::Document::load_mem(b)?;
+    d.prune_objects();
+    if let Some(q) = quality {
+        for obj in d.objects.values_mut() {
+            let Ok(s) = obj.as_stream_mut() else { continue };
+            let dict = &s.dict;
+            if !dict
+                .get(b"Subtype")
+                .and_then(Object::as_name)
+                .is_ok_and(|v| v == b"Image")
+                || !dict
+                    .get(b"ColorSpace")
+                    .and_then(Object::as_name)
+                    .is_ok_and(|v| v == b"DeviceRGB")
+                || dict
+                    .get(b"BitsPerComponent")
+                    .and_then(Object::as_i64)
+                    .unwrap_or(0)
+                    != 8
+                || [
+                    b"SMask".as_slice(),
+                    b"Mask",
+                    b"Decode",
+                    b"ImageMask",
+                    b"Alternates",
+                ]
+                .iter()
+                .any(|k| dict.has(k))
+            {
+                continue;
+            }
+            let (Ok(w), Ok(h)) = (
+                dict.get(b"Width").and_then(Object::as_i64),
+                dict.get(b"Height").and_then(Object::as_i64),
+            ) else {
+                continue;
+            };
+            if w < 64 || h < 64 || w.saturating_mul(h) > 35_000_000 {
+                continue;
+            }
+            let (w, h) = (w as u32, h as u32);
+            let pixels = if dict
+                .get(b"Filter")
+                .and_then(Object::as_name)
+                .is_ok_and(|v| v == b"DCTDecode")
+            {
+                let Ok(im) = image::load_from_memory(&s.content) else {
+                    continue;
+                };
+                if im.width() != w || im.height() != h {
+                    continue;
+                }
+                im.to_rgb8()
+            } else {
+                let Ok(data) = s.decompressed_content_with_limit(3 * w as usize * h as usize + 1)
+                else {
+                    continue;
+                };
+                if data.len() != 3 * w as usize * h as usize {
+                    continue;
+                }
+                let Some(im) = image::RgbImage::from_raw(w, h, data) else {
+                    continue;
+                };
+                im
+            };
+            let mut jpeg = vec![];
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, q.clamp(30, 98))
+                .encode_image(&pixels)?;
+            if jpeg.len() < s.content.len() {
+                s.set_content(jpeg);
+                s.dict.remove(b"DecodeParms");
+                s.dict.set("Filter", "DCTDecode");
+            }
+        }
+    }
+    d.compress();
+    let out = pdf::encode(d)?;
+    Ok(if out.len() < b.len() { out } else { b.clone() })
 }

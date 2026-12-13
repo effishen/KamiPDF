@@ -429,6 +429,9 @@ pub fn annotations(d: &Document, page: ObjectId) -> Vec<Entry> {
                         .collect();
                 }
                 if item.kind == "Button" {
+                    if let Some(Object::Name(state)) = a.get(b"AS").ok() {
+                        item.value = String::from_utf8_lossy(state).to_string();
+                    }
                     if let Ok(n) = a
                         .get_deref(b"AP", d)
                         .and_then(Object::as_dict)
@@ -470,26 +473,71 @@ pub fn amend(
             flags & 1 == 0 && flags & 8192 == 0,
             "This field is read-only or protected."
         );
-        let owner = a
-            .get(b"Parent")
-            .and_then(Object::as_reference)
-            .unwrap_or(id);
-        ensure!(
-            d.get_dictionary(owner)?
-                .get_deref(b"Kids", d)
-                .and_then(Object::as_array)
-                .map_or(true, |v| v.len() <= 1),
-            "Linked fields need a form editor that supports groups."
-        );
+        let owner = if a.has(b"FT") || a.has(b"T") {
+            id
+        } else {
+            a.get(b"Parent")
+                .and_then(Object::as_reference)
+                .unwrap_or(id)
+        };
+        let widgets = if owner == id {
+            vec![id]
+        } else {
+            let members = d.get_dictionary(owner)?.get_deref(b"Kids", d)?.as_array()?;
+            ensure!(members.len() <= 1000, "Too many linked fields.");
+            let mut members = members
+                .iter()
+                .map(Object::as_reference)
+                .collect::<lopdf::Result<Vec<_>>>()?;
+            members.sort_unstable();
+            members.dedup();
+            ensure!(members.contains(&id), "Incomplete widget group.");
+            for &kid in &members {
+                let obj = d.get_dictionary(kid)?;
+                ensure!(
+                    obj.get(b"Subtype")?.as_name()? == b"Widget"
+                        && obj.get(b"Parent")?.as_reference()? == owner
+                        && !obj.has(b"T")
+                        && !obj.has(b"FT"),
+                    "Mixed field types in this group."
+                );
+            }
+            members
+        };
         if item.kind == "Button" {
+            ensure!(flags & 65536 == 0, "Push buttons cannot store values.");
             ensure!(
                 item.options.iter().any(|s| s == value),
                 "Select an available state."
             );
+            let radio = flags & 32768 != 0;
+            ensure!(
+                !radio || value != "Off" || flags & 16384 == 0,
+                "Select another radio button to change this choice."
+            );
+            let mut updates = vec![];
+            for &kid in &widgets {
+                let states = d
+                    .get_dictionary(kid)?
+                    .get_deref(b"AP", d)?
+                    .as_dict()?
+                    .get_deref(b"N", d)?
+                    .as_dict()?;
+                let state = if states.has(value.as_bytes())
+                    && (!radio || kid == id || flags & 33554432 != 0)
+                {
+                    value
+                } else {
+                    "Off"
+                };
+                ensure!(states.has(state.as_bytes()), "Missing button appearance.");
+                updates.push((kid, Object::Name(state.as_bytes().to_vec())));
+            }
             d.get_dictionary_mut(owner)?
                 .set("V", Object::Name(value.as_bytes().to_vec()));
-            d.get_dictionary_mut(id)?
-                .set("AS", Object::Name(value.as_bytes().to_vec()));
+            for (kid, state) in updates {
+                d.get_dictionary_mut(kid)?.set("AS", state);
+            }
         } else {
             ensure!(
                 matches!(item.kind.as_str(), "Text field" | "Choice"),
@@ -499,21 +547,29 @@ pub fn amend(
                 item.options.is_empty() || item.options.iter().any(|s| s == value),
                 "Select an available value."
             );
-            let r = a.get_deref(b"Rect", d)?.as_array()?;
-            ensure!(r.len() == 4, "Invalid field dimensions.");
-            let (w, h) = (
-                (r[2].as_float()? - r[0].as_float()?).abs(),
-                (r[3].as_float()? - r[1].as_float()?).abs(),
-            );
-            let ap = appearance(
-                d,
-                w,
-                h,
-                format!("0.95 0.97 1 rg 0 0 {w} {h} re f {}", line(value, h)?),
-            );
+            if let Some(limit) = inherit(d, id, b"MaxLen").and_then(|v| v.as_i64().ok()) {
+                ensure!(
+                    value.chars().count() as i64 <= limit,
+                    "The field accepts up to {limit} characters."
+                );
+            }
+            for kid in widgets {
+                let r = d.get_dictionary(kid)?.get_deref(b"Rect", d)?.as_array()?;
+                ensure!(r.len() == 4, "Invalid field dimensions.");
+                let (w, h) = (
+                    (r[2].as_float()? - r[0].as_float()?).abs(),
+                    (r[3].as_float()? - r[1].as_float()?).abs(),
+                );
+                let ap = appearance(
+                    d,
+                    w,
+                    h,
+                    format!("0.95 0.97 1 rg 0 0 {w} {h} re f {}", line(value, h)?),
+                );
+                d.get_dictionary_mut(kid)?.set("AP", dictionary! {"N"=>ap});
+            }
             d.get_dictionary_mut(owner)?.set("V", text_string(value));
             d.get_dictionary_mut(owner)?.remove(b"I");
-            d.get_dictionary_mut(id)?.set("AP", dictionary! {"N"=>ap});
         }
     } else if action == "Remove" {
         let mut list = entries(d, page);
@@ -539,6 +595,61 @@ pub fn amend(
             .set("Contents", text_string(value));
     }
     Ok(())
+}
+fn destination(d: &Document, v: &Object) -> Option<ObjectId> {
+    fn page(d: &Document, v: &Object) -> Option<ObjectId> {
+        let direct = d.dereference(v).ok()?.1;
+        let arr = if let Ok(dict) = direct.as_dict() {
+            dict.get_deref(b"D", d).ok()?
+        } else {
+            direct
+        };
+        arr.as_array().ok()?.first()?.as_reference().ok()
+    }
+    if let Some(id) = page(d, v) {
+        return Some(id);
+    }
+    let key = v.as_str().or_else(|_| v.as_name()).ok()?;
+    let cat = d.catalog().ok()?;
+    if let Ok(old) = cat
+        .get_deref(b"Dests", d)
+        .and_then(Object::as_dict)
+        .and_then(|a| a.get(key))
+    {
+        return page(d, old);
+    }
+    let root = cat
+        .get_deref(b"Names", d)
+        .ok()?
+        .as_dict()
+        .ok()?
+        .get(b"Dests")
+        .ok()?;
+    let mut visited = HashSet::new();
+    let mut stack = vec![root];
+    for _ in 0..10000 {
+        let node = stack.pop()?;
+        if let Ok(id) = node.as_reference() {
+            if !visited.insert(id) {
+                continue;
+            }
+        }
+        let dict = d.dereference(node).ok()?.1.as_dict().ok()?;
+        if let Ok(values) = dict.get_deref(b"Names", d).and_then(Object::as_array) {
+            for pair in values.chunks_exact(2) {
+                if pair[0].as_str().ok() == Some(key) {
+                    return page(d, &pair[1]);
+                }
+            }
+        }
+        if let Ok(kids) = dict.get_deref(b"Kids", d).and_then(Object::as_array) {
+            if kids.len() + stack.len() > 10000 {
+                return None;
+            }
+            stack.extend(kids);
+        }
+    }
+    None
 }
 pub fn bookmarks(d: &Document) -> Vec<(ObjectId, String, Option<usize>)> {
     let lookup = d
@@ -573,7 +684,7 @@ pub fn bookmarks(d: &Document) -> Vec<(ObjectId, String, Option<usize>)> {
             .get_deref(b"Dest", d)
             .or_else(|_| a.get_deref(b"A", d)?.as_dict()?.get_deref(b"D", d))
             .ok()
-            .and_then(|o| o.as_array().ok()?.first()?.as_reference().ok())
+            .and_then(|o| destination(d, o))
             .and_then(|x| lookup.get(&x).copied());
         out.push((id, format!("{}{title}", "  ".repeat(depth.min(12))), page));
         for (k, h) in [("Next", depth), ("First", depth + 1)] {
@@ -1059,7 +1170,7 @@ pub fn hit(d: &Document, page: ObjectId, point: [f32; 2]) -> Result<Option<Targe
                 .get_deref(b"Dest", d)
                 .ok()
                 .or_else(|| action?.get_deref(b"D", d).ok())
-                .and_then(|v| v.as_array().ok()?.first()?.as_reference().ok())
+                .and_then(|v| destination(d, v))
             {
                 if let Some(i) = d.page_iter().position(|p| p == id) {
                     return Ok(Some(Target::Page(i)));
@@ -1167,4 +1278,23 @@ pub fn paragraph(
         ops += &format!("<{hex}> Tj T* ");
     }
     overlay(d, page, ops + "ET")
+}
+
+#[cfg(any(windows, test))]
+pub fn print_order(counts: &[usize], first: usize, last: usize) -> Result<Vec<(usize, usize)>> {
+    let total = counts
+        .iter()
+        .try_fold(0usize, |sum, n| sum.checked_add(*n))
+        .context("Too many pages.")?;
+    ensure!(
+        total <= 65535 && first >= 1 && last >= first && last <= total,
+        "Invalid print range."
+    );
+    Ok(counts
+        .iter()
+        .enumerate()
+        .flat_map(|(doc, n)| (0..*n).map(move |page| (doc, page)))
+        .skip(first - 1)
+        .take(last - first + 1)
+        .collect())
 }

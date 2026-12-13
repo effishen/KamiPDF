@@ -487,7 +487,7 @@ impl App {
                     if res.on_hover_text("Start page").clicked() {
                         self.home_view = true;
                     }
-                    ui.allocate_ui(vec2(ui.available_width() - 82., 31.), |ui| {
+                    ui.allocate_ui(vec2(ui.available_width() - 119., 31.), |ui| {
                         ScrollArea::horizontal()
                             .id_salt("file tabs")
                             .show(ui, |ui| {
@@ -539,6 +539,7 @@ impl App {
                             });
                     });
                     self.compact(ui, "Open");
+                    self.compact(ui, "Share");
                     self.compact(ui, "Settings");
                 });
             });
@@ -558,12 +559,12 @@ impl App {
             let names:&[&'static str]=match self.section{
                 0=>&["Select","Hand","|","Fit page","Fit width","Two pages","Continuous","Auto scroll","Slide show","|","Capture","OCR","OCR area","Page text",#[cfg(windows)]"Read aloud","Find","Properties","Attachments","Full screen"],
                 1=>&["Select","Text","Paragraph","Image","Edit images","Link","|","Find next","Replace on page","|","Header","Footer","Watermark","Remove layers"],
-                2=>&["Select","Highlight","Underline","Strikeout","|","Pen","Line","Arrow","Box","Ellipse","|","Note","Stamp","Comments","Page numbers"],
+                2=>&["Select","Highlight","Underline","Strikeout","|","Pen","Line","Arrow","Box","Ellipse","|","Note","Stamp","My marks","Comments","Page numbers"],
                 3=>&["Rotate left","Rotate right","Earlier","Later","Duplicate","Insert blank","Crop","Delete","|","Append","Merge all","Split","Extract"],
                 4=>&["Word","Excel","PowerPoint","|","Text file","RTF","HTML","XML","PNG","JPEG","|","Compress","Flatten","Clean scan",#[cfg(windows)]"From scanner","OCR","Searchable copy","OCR range"],
-                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","|","Redact page","Redact range"],
+                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","My marks","|","Redact page","Redact range"],
                 6=>&[],
-                _=>&["Select","Forms","Text field","Check box","Text","Sign","Type signature","Image sign","Flatten"],
+                _=>&["Select","Forms","Text field","Check box","Text","Sign","Type signature","Image sign","My marks","Flatten"],
             };
             if self.section!=6{
                 ui.horizontal_wrapped(|ui|{
@@ -609,6 +610,7 @@ impl App {
                     }
                     if self.section==3{
                         self.range_box(ui,"Current");
+                        #[cfg(windows)]if ui.button("Print all tabs").on_hover_text("Print the open documents in tab order. The printer range counts all pages.").clicked(){self.run(ctx,"Print all tabs")}
                         for cmd in ["Turn left","Turn right","Delete range"]{if ui.button(cmd).clicked(){self.run(ctx,cmd)}}
                         ui.separator();
                         ComboBox::from_id_salt("sheet mode").selected_text(SHEETS[self.layout_mode]).show_ui(ui,|ui|{for (i,v) in SHEETS.iter().enumerate(){ui.selectable_value(&mut self.layout_mode,i,*v);}});
@@ -618,7 +620,7 @@ impl App {
                     if self.section==4||self.section==7{
                         self.range_box(ui,"All pages");ui.label("Image quality");ui.add(Slider::new(&mut self.quality,30..=98));
                         if self.section==4{
-                            ui.separator();ui.label("All tabs");
+                            ui.checkbox(&mut self.lossy,"Compress photos").on_hover_text("Allow JPEG compression of RGB images. Use the quality slider.");ui.separator();ui.label("All tabs");
                             ComboBox::from_id_salt("batch type").selected_text(BATCH[self.batch_format]).show_ui(ui,|ui|{for (i,v) in BATCH.iter().enumerate(){ui.selectable_value(&mut self.batch_format,i,*v);}});
                             if ui.button("Batch ZIP").on_hover_text("Export all open tabs. Compress uses the complete files.").clicked(){self.run(ctx,"Batch ZIP")}
                         }
@@ -1048,6 +1050,28 @@ impl App {
                     self.handle(result);
                 });
         }
+        if let Some(pad) = &mut self.pad {
+            if let Some(use_mark) = pad.show(ctx) {
+                let mark = self.pad.take().unwrap().draft;
+                if use_mark {
+                    self.color = mark.color;
+                    self.font_size = mark.size;
+                    if mark.ink.is_empty() {
+                        self.label = mark.text;
+                        self.tool = if mark.stamp {
+                            "Stamp"
+                        } else {
+                            "Type signature"
+                        };
+                        self.say("Click the page to place the mark.");
+                    } else {
+                        self.mark = mark;
+                        self.tool = "Saved ink";
+                        self.say("Drag a box on the page to place the mark.");
+                    }
+                }
+            }
+        }
         if self.settings {
             Modal::new(Id::new("options")).show(ctx,|ui|{
             ui.set_width(390.);ui.heading("Settings");ui.add_space(8.);
@@ -1067,6 +1091,16 @@ impl App {
             ui.label(&self.status);ui.separator();
             ui.horizontal(|ui|{if action(ui,"Save settings"){let r=self.preferences(true);self.handle(r);if !self.error{self.settings=false}}if ui.button("Close").clicked(){self.settings=false;}});
         });
+        }
+        if self.share {
+            Modal::new(Id::new("share")).show(ctx,|ui|{
+                ui.set_width(390.);ui.heading("Share a copy");
+                ui.label("Create a local email draft with this PDF attached. The attachment is unencrypted. Check the file before you send it.");
+                ui.horizontal(|ui|{
+                    if action(ui,"Save mail draft"){self.share=false;self.run(ctx,"Mail draft")}
+                    if ui.button("Cancel").clicked(){self.share=false;}
+                });
+            });
         }
         if let Some(url) = self.web_target.clone() {
             Modal::new(Id::new("visit")).show(ctx, |ui| {
@@ -1484,6 +1518,23 @@ impl App {
                                 );
                                 let p = ui.painter_at(rect);
                                 match self.tool {
+                                    "Saved ink" => {
+                                        let color = self.mark.color;
+                                        for line in self.mark.lines([
+                                            area.left(),
+                                            area.top(),
+                                            area.right(),
+                                            area.bottom(),
+                                        ]) {
+                                            p.add(Shape::line(
+                                                line.into_iter().map(Pos2::from).collect(),
+                                                Stroke::new(
+                                                    1.8 * unit,
+                                                    C::from_rgb(color[0], color[1], color[2]),
+                                                ),
+                                            ));
+                                        }
+                                    }
                                     "Pen" | "Sign" => {
                                         p.add(Shape::line(
                                             self.points.iter().copied().map(screen).collect(),
@@ -1611,6 +1662,7 @@ impl App {
                 tool => {
                     d.edit(|doc, i, id| {
                         match tool {
+                            "Saved ink" => self.mark.place(doc, id, area)?,
                             "Paragraph" => tools::paragraph(
                                 doc,
                                 id,

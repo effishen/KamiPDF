@@ -9,6 +9,7 @@ mod pdf;
 #[cfg(windows)]
 mod print;
 mod reader;
+mod slides;
 mod tools;
 fn main() {
     if let Err(error) = run() {
