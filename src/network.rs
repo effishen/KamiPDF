@@ -64,7 +64,7 @@ pub fn request(address: &str, post: Option<(&str, &str)>, limit: usize) -> Resul
     // Each wide string lives through the synchronous call. Handles close in reverse order.
     unsafe {
         let session = valid(WinHttpOpen(
-            wide("KamiPDF/0.1.1").as_ptr(),
+            wide(concat!("KamiPDF/", env!("CARGO_PKG_VERSION"))).as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             null(),
             null(),
@@ -317,4 +317,18 @@ pub fn cleanup(hash: &str) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     bail!("Close all instances and remove KamiPDF.previous.exe.")
+}
+
+pub fn parse_command(answer: &str) -> Result<&'static str> {
+    [
+        "Rotate right",
+        "Rotate left",
+        "Duplicate",
+        "Insert blank",
+        "Earlier",
+        "Later",
+    ]
+    .into_iter()
+    .find(|v| v.eq_ignore_ascii_case(answer.trim()))
+    .context("No supported action. Try a page move, rotation, copy or insertion.")
 }

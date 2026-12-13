@@ -9,6 +9,14 @@ pub fn read(path: &Path, password: &str) -> Result<Bytes> {
         "Select a file smaller than 300 MB."
     );
     let data = std::fs::read(path)?;
+    let ext = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if matches!(ext.as_str(), "docx" | "xlsx" | "pptx" | "txt") && !data.starts_with(b"%PDF") {
+        return crate::convert::import(&data, &ext);
+    }
     if data.starts_with(b"\x89PNG") || data.starts_with(b"\xff\xd8") {
         let mut d = blank();
         let id = d.page_iter().next().unwrap();
@@ -65,6 +73,54 @@ pub fn render(b: &Bytes, index: usize, pixels: f32) -> Result<image::RgbaImage> 
 pub fn render_limit(b: &Bytes, index: usize, pixels: f32, limit: f32) -> Result<image::RgbaImage> {
     let pdf = Pdf::new(b.clone()).map_err(|_| anyhow::anyhow!("Cannot display this PDF."))?;
     let p = pdf.pages().iter().nth(index).context("Page not found.")?;
+    // Resolve the selected appearance only for rendering. Preserve all field states in the PDF.
+    use hayro::hayro_syntax::object::{Array, Dict};
+    let prepared;
+    let p = if p
+        .raw()
+        .get::<Array<'_>>(b"Annots")
+        .is_some_and(|list| list.iter::<Dict<'_>>().any(|a| a.contains_key(b"AS")))
+    {
+        let mut d = Document::load_mem(b)?;
+        let id = d.page_iter().nth(index).context("Missing page.")?;
+        let mut list = d
+            .get_dictionary(id)?
+            .get_deref(b"Annots", &d)?
+            .as_array()?
+            .clone();
+        for entry in &mut list {
+            let Ok((_, obj)) = d.dereference(entry) else {
+                continue;
+            };
+            let Ok(mut a) = obj.as_dict().cloned() else {
+                continue;
+            };
+            let Ok(key) = a.get(b"AS").and_then(Object::as_name) else {
+                continue;
+            };
+            let Ok(stream) = a
+                .get_deref(b"AP", &d)
+                .and_then(Object::as_dict)
+                .and_then(|v| v.get_deref(b"N", &d))
+                .and_then(Object::as_dict)
+                .and_then(|v| v.get(key))
+                .cloned()
+            else {
+                continue;
+            };
+            a.set("AP", dictionary! {"N"=>stream});
+            *entry = d.add_object(a).into();
+        }
+        d.get_dictionary_mut(id)?.set("Annots", list);
+        prepared = Pdf::new(encode(d)?).map_err(|_| anyhow::anyhow!("Cannot draw fields."))?;
+        prepared
+            .pages()
+            .iter()
+            .nth(index)
+            .context("Missing page.")?
+    } else {
+        p
+    };
     let (w, h) = p.render_dimensions();
     ensure!(
         w > 0. && h > 0. && w.is_finite() && h.is_finite(),
@@ -101,7 +157,7 @@ pub fn text(b: &Bytes, p: Option<usize>) -> Result<String> {
     };
     Ok(d.extract_text(&pages)?)
 }
-fn inherit(d: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
+pub(crate) fn inherit(d: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
     for _ in 0..64 {
         let page = d.get_dictionary(id).ok()?;
         if let Ok(o) = page.get(key) {
@@ -111,10 +167,10 @@ fn inherit(d: &Document, mut id: ObjectId, key: &[u8]) -> Option<Object> {
     }
     None
 }
-fn direct(d: &Document, o: Option<Object>) -> Option<Object> {
+pub(crate) fn direct(d: &Document, o: Option<Object>) -> Option<Object> {
     o.and_then(|v| d.dereference(&v).ok().map(|x| x.1.clone()))
 }
-fn flatten(d: &mut Document) -> Result<Vec<ObjectId>> {
+pub(crate) fn flatten(d: &mut Document) -> Result<Vec<ObjectId>> {
     let ids: Vec<_> = d.page_iter().collect();
     for &id in &ids {
         for k in ["Resources", "MediaBox", "CropBox", "Rotate"] {
@@ -125,7 +181,7 @@ fn flatten(d: &mut Document) -> Result<Vec<ObjectId>> {
     }
     Ok(ids)
 }
-fn tree(d: &mut Document, ids: &[ObjectId]) -> Result<()> {
+pub(crate) fn tree(d: &mut Document, ids: &[ObjectId]) -> Result<()> {
     ensure!(!ids.is_empty(), "Keep at least one page.");
     let root=d.add_object(dictionary!{"Type"=>"Pages","Kids"=>ids.iter().map(|&x|x.into()).collect::<Vec<Object>>(),"Count"=>ids.len() as i64});
     for &id in ids {
@@ -195,7 +251,7 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
     tree(d, &ids)?;
     Ok(pos)
 }
-fn rotation(d: &Document, id: ObjectId) -> i64 {
+pub(crate) fn rotation(d: &Document, id: ObjectId) -> i64 {
     direct(d, inherit(d, id, b"Rotate"))
         .and_then(|x| x.as_i64().ok())
         .unwrap_or(0)
@@ -206,7 +262,7 @@ pub fn rotate(d: &mut Document, id: ObjectId, delta: i64) -> Result<()> {
     d.get_dictionary_mut(id)?.set("Rotate", r);
     Ok(())
 }
-fn bounds(d: &Document, id: ObjectId) -> Result<[f32; 4]> {
+pub(crate) fn bounds(d: &Document, id: ObjectId) -> Result<[f32; 4]> {
     let rect = direct(
         d,
         inherit(d, id, b"CropBox").or_else(|| inherit(d, id, b"MediaBox")),
@@ -221,7 +277,12 @@ fn bounds(d: &Document, id: ObjectId) -> Result<[f32; 4]> {
         a[3].as_float()?,
     ])
 }
-fn resource(d: &mut Document, id: ObjectId, category: &str, v: Object) -> Result<String> {
+pub(crate) fn resource(
+    d: &mut Document,
+    id: ObjectId,
+    category: &str,
+    v: Object,
+) -> Result<String> {
     let mut r = direct(d, inherit(d, id, b"Resources"))
         .and_then(|o| o.as_dict().ok().cloned())
         .unwrap_or_default();
@@ -238,7 +299,7 @@ fn resource(d: &mut Document, id: ObjectId, category: &str, v: Object) -> Result
     d.get_dictionary_mut(id)?.set("Resources", r);
     Ok(name)
 }
-fn overlay(d: &mut Document, id: ObjectId, ops: String) -> Result<()> {
+pub(crate) fn overlay(d: &mut Document, id: ObjectId, ops: String) -> Result<()> {
     let streams = d.get_page_contents(id);
     let first = d.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()));
     let last = d.add_object(Stream::new(
@@ -260,13 +321,31 @@ pub fn put_image(
     w: f32,
     h: f32,
 ) -> Result<()> {
+    let name = image_resource(d, id, img)?;
+    overlay(d, id, format!("{w} 0 0 {h} {x} {y} cm /{name} Do"))
+}
+pub fn image_resource(d: &mut Document, id: ObjectId, img: image::DynamicImage) -> Result<String> {
+    let mut mask = None;
+    if img.color().has_alpha() {
+        let alpha: Vec<_> = img.to_rgba8().pixels().map(|p| p[3]).collect();
+        if alpha.iter().any(|a| *a < 255) {
+            let mut s = Stream::new(
+                dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>img.width()as i64,"Height"=>img.height()as i64,"ColorSpace"=>"DeviceGray","BitsPerComponent"=>8},
+                alpha,
+            );
+            s.compress()?;
+            mask = Some(d.add_object(s));
+        }
+    }
     let mut s = Stream::new(
         dictionary! {"Type"=>"XObject","Subtype"=>"Image","Width"=>img.width() as i64,"Height"=>img.height() as i64,"ColorSpace"=>"DeviceRGB","BitsPerComponent"=>8},
         img.to_rgb8().into_raw(),
     );
     s.compress()?;
-    let name = resource(d, id, "XObject", s.into())?;
-    overlay(d, id, format!("{w} 0 0 {h} {x} {y} cm /{name} Do"))
+    if let Some(alpha) = mask {
+        s.dict.set("SMask", alpha);
+    }
+    resource(d, id, "XObject", s.into())
 }
 pub fn mark(
     d: &mut Document,
@@ -344,6 +423,28 @@ pub fn mark(
                 dictionary! {"Type"=>"ExtGState","ca"=>0.5f32,"BM"=>"Multiply"}.into(),
             )?;
             format!("/{state} gs 1 0.86 0 rg {rect} re f")
+        }
+        "Arrow" => {
+            let theta = (c - y).atan2(a - x);
+            let tip = |angle: f32| format!("{} {}", a - 10. * angle.cos(), c - 10. * angle.sin());
+            format!(
+                "{rgb} RG 1.6 w {x} {y} m {a} {c} l {} l {a} {c} m {} l S",
+                tip(theta - 0.45),
+                tip(theta + 0.45)
+            )
+        }
+        "Ellipse" => {
+            let mut s = format!("{rgb} RG 1.5 w ");
+            for i in 0..64 {
+                let k = i as f32 * std::f32::consts::TAU / 64.;
+                s += &format!(
+                    "{} {} {} ",
+                    (x + a + (x - a) * k.cos()) * 0.5,
+                    (y + c + (y - c) * k.sin()) * 0.5,
+                    if i == 0 { "m" } else { "l" }
+                );
+            }
+            s + "h S"
         }
         "Box" => format!("{rgb} RG 1.5 w {rect} re S"),
         "Line" => format!("{rgb} RG 1.5 w {x} {y} m {a} {c} l S"),

@@ -1,3 +1,6 @@
+#[path = "editor.rs"]
+mod editor;
+use crate::{convert, design::*, reader, tools};
 use crate::{
     network::{self, Release},
     pdf::{self, Bytes},
@@ -12,10 +15,26 @@ use std::{
     },
     time::Duration,
 };
-const BLUE: C = C::from_rgb(29, 88, 210);
-const NAVY: C = C::from_rgb(23, 46, 90);
+const BATCH: [&str; 7] = [
+    "Compress",
+    "Word",
+    "Excel",
+    "PowerPoint",
+    "Text file",
+    "PNG",
+    "JPEG",
+];
+const SHEETS: [&str; 7] = [
+    "2 per sheet",
+    "4 per sheet",
+    "Booklet",
+    "Poster",
+    "A3",
+    "A4",
+    "Letter",
+];
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const TABS: [&str; 7] = [
+const TABS: [&str; 8] = [
     "Home",
     "Edit",
     "Annotate",
@@ -23,6 +42,7 @@ const TABS: [&str; 7] = [
     "Convert",
     "Protect & Sign",
     "AI",
+    "Forms",
 ];
 #[cfg(windows)]
 fn choose(ext: &str) -> Option<PathBuf> {
@@ -30,7 +50,8 @@ fn choose(ext: &str) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut file = [0u16; 32768];
     let filter = if ext.is_empty() {
-        "Documents\0*.pdf;*.png;*.jpg;*.jpeg\0All files\0*.*\0\0".to_owned()
+        "Documents\0*.pdf;*.png;*.jpg;*.jpeg;*.txt;*.docx;*.xlsx;*.pptx\0All files\0*.*\0\0"
+            .to_owned()
     } else {
         format!("{ext}\0*.{ext}\0\0")
     };
@@ -70,7 +91,15 @@ struct Tab {
     dirty: bool,
     undo: Vec<(Bytes, usize)>,
     redo: Vec<(Bytes, usize)>,
-    image: Option<(usize, TextureHandle)>,
+    rendering: Vec<(usize, bool, Receiver<Result<image::RgbaImage>>)>,
+    failures: std::collections::HashSet<(usize, bool)>,
+    images: std::collections::HashMap<usize, TextureHandle>,
+    dims: Vec<[f32; 2]>,
+    scroll_page: Option<usize>,
+    hits: Vec<reader::Area>,
+    search: Option<(String, usize, usize)>,
+    records: Option<(usize, Vec<tools::Entry>)>,
+    marks: Option<Vec<(lopdf::ObjectId, String, Option<usize>)>>,
     thumbs: std::collections::HashMap<usize, TextureHandle>,
 }
 impl Tab {
@@ -78,22 +107,39 @@ impl Tab {
         let n = pdf::count(&bytes)?;
         Ok(Self {
             name,
+            dims: reader::dimensions(&bytes)?,
             bytes,
             n,
             index: 0,
             dirty: false,
             undo: vec![],
             redo: vec![],
-            image: None,
+            rendering: vec![],
+            failures: Default::default(),
+            images: Default::default(),
+            scroll_page: None,
+            hits: vec![],
+            search: None,
+            records: None,
+            marks: None,
             thumbs: Default::default(),
         })
     }
     fn update(&mut self, data: Bytes, index: usize) -> Result<()> {
+        let dims = reader::dimensions(&data)?;
         self.n = pdf::count(&data)?;
+        self.dims = dims;
         self.bytes = data;
         self.index = index.min(self.n - 1);
         self.dirty = true;
-        self.image = None;
+        self.rendering.clear();
+        self.failures.clear();
+        self.images.clear();
+        self.hits.clear();
+        self.search = None;
+        self.records = None;
+        self.marks = None;
+        self.scroll_page = None;
         self.thumbs.clear();
         Ok(())
     }
@@ -135,28 +181,103 @@ impl Tab {
         }
         Ok(())
     }
-    fn texture(&self, ctx: &eg::Context, i: usize, w: f32) -> Result<TextureHandle> {
-        let im = pdf::render_limit(
-            &self.bytes,
-            i,
-            w,
-            ctx.input(|i| i.max_texture_side.min(4096)) as f32,
-        )?;
-        Ok(ctx.load_texture(
-            "page",
-            ColorImage::from_rgba_unmultiplied([im.width() as _, im.height() as _], &im),
-            TextureOptions::LINEAR,
-        ))
+    fn request_image(&mut self, ctx: &eg::Context, i: usize, thumb: bool, w: f32) {
+        if self.rendering.iter().any(|v| v.0 == i && v.1 == thumb)
+            || self.failures.contains(&(i, thumb))
+        {
+            return;
+        }
+        if self.rendering.iter().filter(|v| v.1 == thumb).count() >= if thumb { 1 } else { 2 } {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.rendering.push((i, thumb, rx));
+        let data = self.bytes.clone();
+        let ctx = ctx.clone();
+        let limit = ctx.input(|i| i.max_texture_side.min(4096)) as f32;
+        std::thread::spawn(move || {
+            let im = std::panic::catch_unwind(|| pdf::render_limit(&data, i, w, limit))
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Cannot draw this page.")));
+            let _ = tx.send(im);
+            ctx.request_repaint();
+        });
+    }
+    fn receive_images(&mut self, ctx: &eg::Context) -> Result<()> {
+        for j in (0..self.rendering.len()).rev() {
+            let v = match self.rendering[j].2.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => continue,
+                v => v,
+            };
+            let (i, thumb, _) = self.rendering.swap_remove(j);
+            let im = match v? {
+                Ok(v) => v,
+                Err(e) => {
+                    self.failures.insert((i, thumb));
+                    return Err(e);
+                }
+            };
+            let tex = ctx.load_texture(
+                "page",
+                ColorImage::from_rgba_unmultiplied([im.width() as _, im.height() as _], &im),
+                TextureOptions::LINEAR,
+            );
+            if thumb {
+                self.thumbs.insert(i, tex);
+            } else {
+                self.images.insert(i, tex);
+            }
+        }
+        if !self.rendering.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        Ok(())
     }
 }
 enum Job {
+    Copy(Bytes, &'static str),
     Scanned(Bytes, String),
     Answer(String),
+    Chat(String, String),
+    Proposal(String, usize),
     Checked(Option<Release>),
     Install(Release, Vec<u8>),
 }
 #[derive(Default)]
 pub struct App {
+    settings: bool,
+    properties: bool,
+    attachments: Option<Vec<String>>,
+    attachment_index: usize,
+    image_menu: Option<Vec<String>>,
+    image_index: usize,
+    history: Vec<(String, String)>,
+    share_history: bool,
+    proposal: Option<(&'static str, usize, Bytes)>,
+    batch_format: usize,
+    layout_mode: usize,
+
+    metadata: [String; 4],
+    recent: Vec<PathBuf>,
+    welcome: usize,
+    sidebar: usize,
+    range: String,
+    start: usize,
+    quality: u8,
+    entry_value: String,
+    entry_id: Option<lopdf::ObjectId>,
+    continuous: bool,
+    double: bool,
+    presentation: bool,
+    fullscreen: bool,
+    auto: f32,
+    fit_scale: f32,
+    placement: Option<image::DynamicImage>,
+    pending: Option<PathBuf>,
+    quick: Option<&'static str>,
+    answer_tab: Option<Bytes>,
+    focus_find: bool,
+    home_view: bool,
+
     docs: Vec<Tab>,
     active: usize,
     section: usize,
@@ -206,6 +327,20 @@ impl App {
     }
     fn select(&mut self, i: usize) {
         self.active = i;
+        self.home_view = false;
+        self.entry_id = None;
+        self.range.clear();
+        self.placement = None;
+        self.properties = false;
+        self.attachments = None;
+        self.image_menu = None;
+        self.history.clear();
+        self.proposal = None;
+        self.share_history = false;
+        self.label.clear();
+        self.find.clear();
+        self.replace.clear();
+        self.presentation = false;
         self.points.clear();
         self.tool = "";
         self.panel = false;
@@ -221,8 +356,18 @@ impl App {
                     .to_string_lossy()
                     .into(),
                 b,
-            )
+            )?;
+            self.recent.retain(|p| p != &path);
+            self.recent.insert(0, path.clone());
+            self.recent.truncate(15);
+            self.pending = None;
+            Ok(())
         });
+        if let Err(e) = &r {
+            if e.to_string().to_lowercase().contains("password") {
+                self.pending = Some(path);
+            }
+        }
         self.handle(r);
     }
     fn doc(&mut self) -> Result<&mut Tab> {
@@ -239,6 +384,7 @@ impl App {
         ensure!(self.job.is_none(), "Wait for the current task to stop.");
         let (tx, rx) = mpsc::channel();
         self.job = Some(rx);
+        self.answer_tab = self.docs.get(self.active).map(|d| d.bytes.clone());
         self.say(label);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -258,14 +404,62 @@ impl App {
         };
         self.job = None;
         match item?? {
+            Job::Copy(b, name) => {
+                self.add(name.into(), b)?;
+                self.doc()?.dirty = true;
+                self.say("The copy is ready. Check the pages before you print or save.");
+            }
             Job::Scanned(b, s) => {
                 self.add("Searchable.pdf".into(), b)?;
                 self.doc()?.dirty = true;
                 self.response = s;
                 self.panel = true;
-                self.say("The new copy has a search layer on the selected page. Check the text.");
+                self.say("Check the text in the new searchable copy.");
+            }
+            Job::Proposal(raw, index) => {
+                let b = self
+                    .answer_tab
+                    .clone()
+                    .context("Missing source document.")?;
+                let doc = self.doc()?;
+                ensure!(
+                    Arc::ptr_eq(&doc.bytes, &b) && doc.index == index,
+                    "The source page changed. Try again."
+                );
+                let action = network::parse_command(&raw)?;
+                self.proposal = Some((action, index, b));
+                self.say("Review the proposed action.");
+            }
+            Job::Chat(q, a) => {
+                ensure!(
+                    self.docs
+                        .get(self.active)
+                        .zip(self.answer_tab.as_ref())
+                        .is_some_and(|(a, b)| Arc::ptr_eq(&a.bytes, b)),
+                    "The source document changed."
+                );
+                self.history.push((q, a));
+                if self.history.len() > 12 {
+                    self.history.remove(0);
+                }
+                self.response = self
+                    .history
+                    .iter()
+                    .rev()
+                    .map(|(q, a)| format!("{q}\n\n{a}"))
+                    .collect::<Vec<_>>()
+                    .join("\n\n────────────\n\n");
+                self.panel = true;
+                self.say("Answer received.");
             }
             Job::Answer(s) => {
+                ensure!(
+                    self.docs
+                        .get(self.active)
+                        .zip(self.answer_tab.as_ref())
+                        .is_some_and(|(a, b)| Arc::ptr_eq(&a.bytes, b)),
+                    "The document changed. Run the request again."
+                );
                 self.response = s;
                 self.panel = true;
                 self.say("Text is ready.");
@@ -310,6 +504,79 @@ impl App {
             self.open(path);
             return Ok(());
         }
+        if matches!(what, "Image" | "Image sign") {
+            ensure!(
+                path.metadata()?.len() < 50_000_000,
+                "Use an image smaller than 50 MB."
+            );
+            self.placement = Some(image::open(path)?);
+            self.tool = "Image";
+            self.say("Drag on the page to place the image.");
+            return Ok(());
+        }
+        if what == "Save image" {
+            let n = self.image_index;
+            let d = self.doc()?;
+            let file = lopdf::Document::load_mem(&d.bytes)?;
+            let page = file.page_iter().nth(d.index).context("Missing page.")?;
+            let img = tools::export_image(&file, page, n)?;
+            let mut buf = std::io::Cursor::new(vec![]);
+            img.write_to(&mut buf, image::ImageFormat::Png)?;
+            network::write_new(&path, &buf.into_inner())?;
+            self.say("Image saved.");
+            return Ok(());
+        }
+        if what == "Replace image" {
+            let n = self.image_index;
+            ensure!(
+                path.metadata()?.len() < 50_000_000,
+                "Use an image smaller than 50 MB."
+            );
+            let img = image::open(path)?;
+            self.doc()?.edit(|d, i, id| {
+                tools::edit_image(d, id, n, what, Some(img), &[])?;
+                Ok(i)
+            })?;
+            self.say("Image replaced.");
+            return Ok(());
+        }
+        if what == "Batch ZIP" {
+            let docs = self
+                .docs
+                .iter()
+                .map(|d| (d.name.clone(), d.bytes.clone()))
+                .collect::<Vec<_>>();
+            let raw = convert::batch(&docs, BATCH[self.batch_format], &self.range)?;
+            network::write_new(&path, &raw)?;
+            self.say(format!("Saved {} documents to a ZIP file.", docs.len()));
+            return Ok(());
+        }
+        if what == "Add file" {
+            ensure!(
+                path.metadata()?.len() < 100_000_000,
+                "Select a file smaller than 100 MB."
+            );
+            let name = path
+                .file_name()
+                .context("Select a file.")?
+                .to_string_lossy();
+            let data = std::fs::read(&path)?;
+            self.doc()?.edit(|d, i, _| {
+                tools::attachment(d, Some((&name, data)), 0)?;
+                Ok(i)
+            })?;
+            self.say("File attached.");
+            return Ok(());
+        }
+        if what == "Save file" {
+            let data = tools::extract_attachment(
+                &lopdf::Document::load_mem(&self.doc()?.bytes)?,
+                self.attachment_index,
+            )?;
+            network::write_new(&path, &data)?;
+            self.say("Attachment saved.");
+            return Ok(());
+        }
         if what == "Append" {
             let other = pdf::read(&path, "")?;
             self.doc()?
@@ -318,12 +585,24 @@ impl App {
             return Ok(());
         }
         let pw = std::mem::take(&mut self.password);
+        let range = self.range.clone();
         let doc = self.doc()?;
         let bytes = doc.bytes.clone();
         let i = doc.index;
         let output = match what {
             "Save as" => bytes,
-            "Text file" => Arc::new(pdf::text(&bytes, None)?.into_bytes()),
+            "Text file" | "Word" | "Excel" | "PowerPoint" | "RTF" | "HTML" | "XML" => {
+                let pages = tools::range(
+                    if range.trim().is_empty() {
+                        "all"
+                    } else {
+                        &range
+                    },
+                    doc.n,
+                    i,
+                )?;
+                Arc::new(convert::export(&bytes, what, &pages)?)
+            }
             "PNG" | "JPEG" => {
                 let mut buf = std::io::Cursor::new(vec![]);
                 let image = image::DynamicImage::ImageRgba8(pdf::render(&bytes, i, 1800.)?);
@@ -336,10 +615,38 @@ impl App {
                 }
                 Arc::new(buf.into_inner())
             }
-            "Extract" => {
-                let mut d = lopdf::Document::load_mem(&bytes)?;
-                pdf::arrange(&mut d, i, what, None)?;
-                pdf::encode(d)?
+            "Extract" => tools::subset(&bytes, &tools::range(&range, doc.n, i)?)?,
+            "Split" => {
+                let pages = tools::range(
+                    if range.trim().is_empty() {
+                        "all"
+                    } else {
+                        &range
+                    },
+                    doc.n,
+                    i,
+                )?;
+                let base = path
+                    .file_stem()
+                    .context("Enter a file name.")?
+                    .to_string_lossy();
+                let files = pages
+                    .iter()
+                    .map(|p| path.with_file_name(format!("{base}-{:04}.pdf", p + 1)))
+                    .collect::<Vec<_>>();
+                for file in &files {
+                    ensure!(
+                        !file.try_exists()?,
+                        "One of the output names is in use. Choose a new name."
+                    )
+                }
+                for (j, (&p, file)) in pages.iter().zip(&files).enumerate() {
+                    network::write_new(file, &tools::subset(&bytes, &[p])?).with_context(|| {
+                        format!("Saved {j} files. Could not save page {}.", p + 1)
+                    })?;
+                }
+                self.say(format!("Saved {} files.", files.len()));
+                return Ok(());
             }
             "Compress" => {
                 let mut d = lopdf::Document::load_mem(&bytes)?;
@@ -369,13 +676,24 @@ impl App {
     }
     fn action(&mut self, ctx: &eg::Context, cmd: &'static str) -> Result<()> {
         match cmd {
-            "Open" | "Append" | "Save as" | "Text file" | "PNG" | "JPEG" | "Extract"
-            | "Compress" | "Encrypt copy" => {
+            "Save image" | "Replace image" | "Add file" | "Save file" | "Batch ZIP" | "Word"
+            | "Excel" | "PowerPoint" | "HTML" | "XML" | "RTF" | "Image" | "Image sign"
+            | "Split" | "Open" | "Append" | "Save as" | "Text file" | "PNG" | "JPEG"
+            | "Extract" | "Compress" | "Encrypt copy" => {
                 if cmd != "Open" {
                     self.doc()?;
                 }
                 let ext = match cmd {
-                    "Open" | "Append" => "",
+                    "Open" | "Append" | "Image" | "Image sign" | "Add file" | "Replace image" => "",
+                    "Save image" => "png",
+                    "Batch ZIP" => "zip",
+                    "Save file" => "bin",
+                    "Word" => "docx",
+                    "Excel" => "xlsx",
+                    "PowerPoint" => "pptx",
+                    "HTML" => "html",
+                    "XML" => "xml",
+                    "RTF" => "rtf",
                     "PNG" => "png",
                     "JPEG" => "jpg",
                     "Text file" => "txt",
@@ -425,20 +743,45 @@ impl App {
                 self.doc()?.edit(|d, i, _| pdf::arrange(d, i, cmd, None))?;
                 self.say("Page list updated.");
             }
+            "Find" => {
+                self.section = 1;
+                self.focus_find = true;
+                self.tool = "";
+            }
             "Find next" => {
                 let q = self.find.trim().to_lowercase();
                 ensure!(!q.is_empty(), "Enter the text to find.");
                 let d = self.doc()?;
-                let pdf = lopdf::Document::load_mem(&d.bytes)?;
-                let page = (1..=d.n)
-                    .map(|n| (d.index + n) % d.n)
-                    .find(|&p| {
-                        pdf.extract_text(&[p as u32 + 1])
+                let skip = d
+                    .search
+                    .as_ref()
+                    .filter(|(v, p, _)| *p == d.index && v == &q)
+                    .map_or(0, |(_, _, i)| i + 1);
+                let mut found = None;
+                for off in 0..=d.n {
+                    let p = (d.index + off) % d.n;
+                    let hits = reader::TextMap::read(&d.bytes, p)?.find(&q);
+                    let k = if off == 0 { skip } else { 0 };
+                    if let Some(h) = hits.get(k) {
+                        found = Some((p, k, h.clone()));
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    let file = lopdf::Document::load_mem(&d.bytes)?;
+                    if let Some(p) = (0..d.n).map(|n| (n + d.index) % d.n).find(|&p| {
+                        file.extract_text(&[p as u32 + 1])
                             .is_ok_and(|s| s.to_lowercase().contains(&q))
-                    })
-                    .context("Cannot find that text.")?;
-                d.index = page;
-                self.say(format!("Found on page {}.", page + 1));
+                    }) {
+                        found = Some((p, 0, vec![]))
+                    }
+                }
+                let (p, k, h) = found.context("Cannot find that text.")?;
+                d.index = p;
+                d.hits = h;
+                d.search = Some((q, p, k));
+                d.scroll_page = None;
+                self.say(format!("Match {} on page {}.", k + 1, p + 1));
                 self.page_num.clear();
             }
             "Replace on page" => {
@@ -483,23 +826,67 @@ impl App {
                     })
                 })?;
             }
-            "Send page" => {
-                let d = self.doc()?;
-                let (b, i) = (d.bytes.clone(), d.index);
+            "Suggest action" => {
+                let i = self.doc()?.index;
                 let (u, m, k, q) = (
                     self.endpoint.clone(),
                     self.model.clone(),
                     self.key.clone(),
                     self.prompt.clone(),
                 );
+                self.task(ctx,"Requesting a page action…",move||{
+                    let suggestion=network::ask(&u,&m,&k,"Select one command from the list for the user's request. Return only the exact command, or None if unsure.",&format!("Allowed commands: Rotate right, Rotate left, Duplicate, Insert blank, Earlier, Later, None. User request: {q}"))?;
+                    Ok(Job::Proposal(suggestion,i))
+                })?;
+            }
+            "Send page" | "Send range" => {
+                let d = self.doc()?;
+                let (b, i) = (d.bytes.clone(), d.index);
+                let selected = tools::range(
+                    if cmd == "Send page" {
+                        ""
+                    } else if self.range.trim().is_empty() {
+                        "all"
+                    } else {
+                        &self.range
+                    },
+                    pdf::count(&b)?,
+                    i,
+                )?;
+                let (u, m, k, q) = (
+                    self.endpoint.clone(),
+                    self.model.clone(),
+                    self.key.clone(),
+                    self.prompt.clone(),
+                );
+                let history = if self.share_history {
+                    self.history.clone()
+                } else {
+                    vec![]
+                };
                 self.task(ctx, "Waiting for the AI server…", move || {
-                    Ok(Job::Answer(network::ask(
-                        &u,
-                        &m,
-                        &k,
-                        &q,
-                        &pdf::text(&b, Some(i))?,
-                    )?))
+                    let doc = lopdf::Document::load_mem(&b)?;
+                    let mut text = String::new();
+                    for page in selected {
+                        text += &format!(
+                            "Page {}\n{}\n",
+                            page + 1,
+                            doc.extract_text(&[page as u32 + 1])?
+                        );
+                        ensure!(text.len() < 500_000, "Choose fewer pages.");
+                    }
+                    let mut ask = String::new();
+                    for (question, answer) in history {
+                        ask +=
+                            &format!("Previous question: {question}\nPrevious answer: {answer}\n");
+                    }
+                    ask += &q;
+                    ensure!(
+                        ask.len() <= 200_000 && !q.trim().is_empty(),
+                        "Enter a question or clear the history."
+                    );
+                    let answer = network::ask(&u, &m, &k, &ask, &text)?;
+                    Ok(Job::Chat(q, answer))
                 })?;
             }
             "Check for updates" => {
@@ -520,18 +907,159 @@ impl App {
                     },
                 )?;
             }
+            "Continuous" => {
+                self.continuous = !self.continuous;
+                self.auto = 0.;
+                self.doc()?.scroll_page = None
+            }
+            "Two pages" => self.double = !self.double,
+            "Auto scroll" => {
+                self.continuous = true;
+                self.auto = if self.auto > 0. { 0. } else { 40. }
+            }
+            "Full screen" | "Slide show" => {
+                self.fullscreen = !self.fullscreen;
+                self.presentation = cmd == "Slide show" && self.fullscreen;
+                if self.presentation {
+                    self.zoom = 0.;
+                    self.double = false;
+                    self.continuous = false;
+                    self.auto = 0.;
+                    self.tool = "";
+                }
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(self.fullscreen));
+            }
+            "Settings" => self.settings = true,
+            "Edit images" => {
+                let d = self.doc()?;
+                let file = lopdf::Document::load_mem(&d.bytes)?;
+                let page = file.page_iter().nth(d.index).context("Missing page.")?;
+                self.image_menu = Some(tools::image_list(&file, page)?);
+            }
+            "Remove image" | "Rotate image" => {
+                let n = self.image_index;
+                self.doc()?.edit(|doc, i, id| {
+                    tools::edit_image(doc, id, n, cmd, None, &[])?;
+                    Ok(i)
+                })?;
+                self.say("Image updated.");
+            }
+
+            "Attachments" => {
+                let list = tools::attachment_list(&lopdf::Document::load_mem(&self.doc()?.bytes)?)?;
+                self.attachments = Some(list.into_iter().map(|(s, _)| s).collect());
+            }
+            "Delete file" => {
+                let n = self.attachment_index;
+                self.doc()?.edit(|d, i, _| {
+                    tools::attachment(d, None, n)?;
+                    Ok(i)
+                })?;
+                self.say("Attachment removed.");
+            }
+            "Make sheets" => {
+                let selected = if self.range.trim().is_empty() {
+                    "all".into()
+                } else {
+                    self.range.clone()
+                };
+                let mode = SHEETS[self.layout_mode];
+                let d = self.doc()?;
+                let pages = tools::range(&selected, d.n, d.index)?;
+                let bytes = d.bytes.clone();
+                self.task(ctx, "Creating the print layout…", move || {
+                    Ok(Job::Copy(
+                        tools::impose(&bytes, &pages, mode)?,
+                        "Print layout.pdf",
+                    ))
+                })?;
+            }
+
+            "Properties" => {
+                self.metadata = tools::properties(&lopdf::Document::load_mem(&self.doc()?.bytes)?);
+                self.properties = true;
+            }
+            "Bookmarks" | "Comments" | "Pages" | "Forms" => {
+                self.sidebar = match cmd {
+                    "Pages" => 0,
+                    "Bookmarks" => 1,
+                    "Comments" => 2,
+                    _ => 3,
+                }
+            }
+            "Ask AI" => self.section = 6,
+            "Turn left" | "Turn right" | "Delete range" | "Watermark" | "Header" | "Footer"
+            | "Remove layers" => {
+                let (s, label, size, color, start) = (
+                    self.range.clone(),
+                    self.label.clone(),
+                    self.font_size,
+                    self.color,
+                    self.start,
+                );
+                let d = self.doc()?;
+                let selected = tools::range(&s, d.n, d.index)?;
+                d.edit(|doc, i, _| {
+                    tools::batch(doc, i, cmd, &selected, &label, size, color, start)
+                })?;
+                self.say("Page changes applied.");
+            }
+            "Flatten" | "Clean scan" => {
+                let s = self.range.clone();
+                let q = self.quality.clamp(30, 98);
+                let d = self.doc()?;
+                let selected =
+                    tools::range(if s.trim().is_empty() { "all" } else { &s }, d.n, d.index)?;
+                let b = d.bytes.clone();
+                self.task(ctx, "Creating image pages…", move || {
+                    Ok(Job::Copy(
+                        tools::raster(&b, &selected, cmd, q)?,
+                        "Image pages.pdf",
+                    ))
+                })?;
+            }
+            "OCR range" => {
+                let s = self.range.clone();
+                let d = self.doc()?;
+                let pages =
+                    tools::range(if s.trim().is_empty() { "all" } else { &s }, d.n, d.index)?;
+                let mut b = d.bytes.clone();
+                self.task(ctx, "Reading the selected pages…", move || {
+                    let mut result = String::new();
+                    for i in pages {
+                        let (t, new) = pdf::ocr(&b, i, true)
+                            .with_context(|| format!("Check page {}.", i + 1))?;
+                        b = new.context("Missing OCR output.")?;
+                        result += &format!("Page {}\n{t}\n", i + 1)
+                    }
+                    Ok(Job::Scanned(b, result))
+                })?;
+            }
+            "Merge all" => {
+                ensure!(
+                    self.docs.len() > 1,
+                    "Open the files in the required order first."
+                );
+                let mut d = lopdf::Document::load_mem(&self.docs[0].bytes)?;
+                for doc in &self.docs[1..] {
+                    pdf::arrange(&mut d, 0, "Append", Some(doc.bytes.clone()))?;
+                }
+                self.add("Merged.pdf".into(), pdf::encode(d)?)?;
+                self.doc()?.dirty = true;
+            }
             "Dark mode" => self.dark = !self.dark,
-            "Fit width" => self.zoom = 1.,
+            "Fit width" => self.zoom = -1.,
             "Fit page" => self.zoom = 0.,
-            "Zoom in" => self.zoom = (self.zoom.max(0.5) + 0.15).min(4.),
-            "Zoom out" => self.zoom = (self.zoom.max(0.5) - 0.15).max(0.25),
+            "Zoom in" => self.zoom = (self.fit_scale.max(0.1) + 0.15).min(4.),
+            "Zoom out" => self.zoom = (self.fit_scale.max(0.1) - 0.15).max(0.1),
             "Cancel task" => {
                 self.job = None;
                 self.say("The result will be ignored. A request already sent can still finish.");
             }
             "Select" => {
                 self.tool = "";
-                self.say("View mode");
+                self.doc()?.hits.clear();
+                self.say("Drag over text to select and copy it.");
             }
             _ => {
                 self.tool = cmd;
@@ -548,375 +1076,7 @@ impl App {
         let r = self.action(ctx, cmd);
         self.handle(r);
     }
-    fn btn(&mut self, ui: &mut Ui, cmd: &'static str) {
-        if ui
-            .add(
-                Button::new(cmd)
-                    .selected(cmd == self.tool)
-                    .min_size(vec2(0., 29.)),
-            )
-            .clicked()
-        {
-            self.run(ui.ctx(), cmd)
-        }
-    }
-    fn buttons(&mut self, ui: &mut Ui, list: &[&'static str]) {
-        for &c in list {
-            self.btn(ui, c)
-        }
-    }
-    fn ribbon(&mut self, ui: &mut Ui) {
-        let ready = !self.docs.is_empty();
-        ui.horizontal(|ui| {
-            for (i, &name) in TABS.iter().enumerate() {
-                if ui
-                    .add_enabled(
-                        ready || i == 0 || i == 5,
-                        Button::new(RichText::new(name).strong())
-                            .selected(i == self.section)
-                            .min_size(vec2(62., 29.)),
-                    )
-                    .clicked()
-                {
-                    self.section = i;
-                    self.tool = "";
-                    self.points.clear();
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.btn(ui, "Dark mode")
-            });
-        });
-        ui.separator();
-        ui.horizontal_wrapped(|ui| match self.section {
-            0 => {
-                self.buttons(ui, &["Open", "New"]);
-                ui.add_enabled_ui(ready, |ui| {
-                    self.buttons(
-                        ui,
-                        &[
-                            "Save as",
-                            #[cfg(windows)]
-                            "Print",
-                            "Undo",
-                            "Redo",
-                            "Fit page",
-                            "Fit width",
-                            "Page text",
-                        ],
-                    );
-                });
-            }
-            1 => {
-                self.buttons(ui, &["Select", "Text"]);
-                ui.add(
-                    TextEdit::singleline(&mut self.find)
-                        .hint_text("Find")
-                        .desired_width(125.),
-                );
-                self.btn(ui, "Find next");
-                ui.add(
-                    TextEdit::singleline(&mut self.replace)
-                        .hint_text("New text")
-                        .desired_width(125.),
-                );
-                self.btn(ui, "Replace on page");
-            }
-            2 => self.buttons(
-                ui,
-                &[
-                    "Select",
-                    "Highlight",
-                    "Pen",
-                    "Line",
-                    "Box",
-                    "Stamp",
-                    "Page numbers",
-                ],
-            ),
-            3 => self.buttons(
-                ui,
-                &[
-                    "Rotate left",
-                    "Rotate right",
-                    "Earlier",
-                    "Later",
-                    "Duplicate",
-                    "Insert blank",
-                    "Append",
-                    "Extract",
-                    "Crop",
-                    "Delete",
-                ],
-            ),
-            4 => {
-                self.buttons(
-                    ui,
-                    &[
-                        "OCR",
-                        "Searchable copy",
-                        "Text file",
-                        "PNG",
-                        "JPEG",
-                        "Compress",
-                    ],
-                );
-                ui.label("Images and OCR use the current page.");
-            }
-            5 => {
-                ui.add(
-                    TextEdit::singleline(&mut self.password)
-                        .password(true)
-                        .hint_text("PDF password")
-                        .desired_width(145.),
-                );
-                self.btn(ui, "Open");
-                ui.add_enabled_ui(ready, |ui| {
-                    self.buttons(
-                        ui,
-                        &["Encrypt copy", "Type signature", "Sign", "Redact page"],
-                    );
-                });
-                ui.label("Visual signatures only.");
-            }
-            _ => {
-                ui.label("Server");
-                ui.add(TextEdit::singleline(&mut self.endpoint).desired_width(285.));
-                ui.add(
-                    TextEdit::singleline(&mut self.model)
-                        .hint_text("Model ID")
-                        .desired_width(160.),
-                );
-                ui.add(
-                    TextEdit::singleline(&mut self.key)
-                        .password(true)
-                        .hint_text("API key (optional)")
-                        .desired_width(135.),
-                );
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            if self.section == 6 {
-                ui.add(
-                    TextEdit::singleline(&mut self.prompt)
-                        .hint_text("Ask a question about this page")
-                        .desired_width(300.),
-                );
-                self.btn(ui, "Send page");
-                ui.label("Sends this page’s text and your question to this server.");
-                if self.endpoint.starts_with("http:") {
-                    ui.colored_label(C::from_rgb(207, 100, 15), "HTTP has no encryption.");
-                }
-            } else if matches!(
-                self.tool,
-                "Text" | "Stamp" | "Type signature" | "Pen" | "Line" | "Box" | "Sign"
-            ) {
-                if matches!(self.tool, "Text" | "Stamp" | "Type signature") {
-                    ui.add(
-                        TextEdit::singleline(&mut self.label)
-                            .hint_text("Text to place")
-                            .desired_width(280.),
-                    );
-                    ui.add(
-                        DragValue::new(&mut self.font_size)
-                            .range(6.0..=144.0)
-                            .suffix(" pt"),
-                    );
-                }
-                ui.color_edit_button_srgb(&mut self.color);
-                ui.label("Marks become part of the page. Use Undo to remove the last change.");
-            } else if self.tool=="Redact page" {
-                ui.label("Drag across the private text. This creates a new image-only PDF of this page.");
-            } else if ready {
-                ui.label(
-                    "Save as writes an unencrypted copy. Use Encrypt copy if you need a password. Edits can invalidate digital signatures.",
-                );
-            }
-        });
-    }
-    fn page(&mut self, ui: &mut Ui) -> Result<()> {
-        let d = &mut self.docs[self.active];
-        let i = d.index;
-        if d.image.as_ref().is_none_or(|(p, _)| *p != i) {
-            d.image = Some((i, d.texture(ui.ctx(), i, 1570.)?));
-        }
-        let tex = &d.image.as_ref().unwrap().1;
-        let available = ui.available_size() - vec2(38., 34.);
-        let aspect = tex.size_vec2().y / tex.size_vec2().x;
-        let w = if self.zoom == 0. {
-            available.x.min(available.y / aspect)
-        } else {
-            available.x * self.zoom
-        }
-        .max(10.);
-        let mut commit = false;
-        ScrollArea::both()
-            .id_salt(("canvas", self.active, i))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - w) * 0.5 - 4.).max(8.));
-                    let response = ui.add(
-                        eg::Image::new((tex.id(), vec2(w, w * aspect)))
-                            .sense(Sense::click_and_drag()),
-                    );
-                    let rect = response.rect;
-                    if self.tool.is_empty() {
-                        return;
-                    }
-                    if response.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-                    }
-                    let relative = |p: Pos2| {
-                        ((p - rect.min) / rect.size())
-                            .clamp(Vec2::ZERO, Vec2::splat(1.))
-                            .into()
-                    };
-                    let screen = |p: [f32; 2]| rect.min + vec2(p[0], p[1]) * rect.size();
-                    if matches!(self.tool, "Text" | "Type signature" | "Stamp") {
-                        if let Some(p) = response.hover_pos() {
-                            ui.painter().text(
-                                p,
-                                Align2::LEFT_BOTTOM,
-                                &self.label,
-                                FontId::proportional((self.font_size * w / 595.).clamp(8., 110.)),
-                                C::from_rgb(self.color[0], self.color[1], self.color[2]),
-                            );
-                        }
-                        if response.clicked() {
-                            if let Some(p) = response.interact_pointer_pos() {
-                                self.points = vec![relative(p)];
-                                commit = true;
-                            }
-                        }
-                    } else {
-                        if response.drag_started() {
-                            if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                                self.points = vec![relative(p)]
-                            }
-                        }
-                        if response.dragged() || response.drag_stopped() {
-                            if let Some(p) = response.interact_pointer_pos() {
-                                self.points.push(relative(p));
-                            }
-                        }
-                        if self.points.len() > 1 {
-                            let a = screen(self.points[0]);
-                            let b = screen(*self.points.last().unwrap());
-                            let area = Rect::from_two_pos(a, b);
-                            let stroke = Stroke::new(
-                                2.,
-                                C::from_rgb(self.color[0], self.color[1], self.color[2]),
-                            );
-                            let painter = ui.painter_at(rect);
-                            match self.tool {
-                                "Pen" | "Sign" => {
-                                    painter.add(Shape::line(
-                                        self.points.iter().copied().map(screen).collect(),
-                                        stroke,
-                                    ));
-                                }
-                                "Highlight" => {
-                                    painter.rect_filled(
-                                        area,
-                                        0,
-                                        C::from_rgba_unmultiplied(255, 221, 15, 130),
-                                    );
-                                }
-                                "Line" => {
-                                    painter.line_segment([a, b], stroke);
-                                }
-                                _ => {
-                                    painter.rect_stroke(area, 0, stroke, StrokeKind::Inside);
-                                }
-                            }
-                            commit = response.drag_stopped();
-                        }
-                    }
-                });
-            });
-        if commit {
-            let pts = std::mem::take(&mut self.points);
-            if self.tool == "Redact page" {
-                let out = pdf::redact_page(&d.bytes, d.index, &pts)?;
-                self.add("Redacted page.pdf".into(), out)?;
-                self.doc()?.dirty = true;
-                self.say("Check the new image-only page. Save it as a separate PDF.");
-                return Ok(());
-            }
-            d.edit(|doc, i, id| {
-                pdf::mark(
-                    doc,
-                    id,
-                    self.tool,
-                    &pts,
-                    &self.label,
-                    self.font_size,
-                    self.color,
-                )?;
-                Ok(i)
-            })?;
-            self.say("Change applied. Use Save as to keep it.");
-        }
-        Ok(())
-    }
-    fn home(&mut self, ui: &mut Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() * 0.18).max(16.));
-            let (rect, _) = ui.allocate_exact_size(vec2(78., 86.), Sense::hover());
-            let p = ui.painter();
-            let xy = |x, y| rect.min + vec2(x, y);
-            p.add(Shape::convex_polygon(
-                vec![xy(3., 17.), xy(58., 8.), xy(69., 74.), xy(14., 84.)],
-                C::from_rgb(115, 198, 233),
-                Stroke::NONE,
-            ));
-            p.add(Shape::convex_polygon(
-                vec![
-                    xy(16., 1.),
-                    xy(56., 1.),
-                    xy(76., 21.),
-                    xy(76., 73.),
-                    xy(16., 73.),
-                ],
-                BLUE,
-                Stroke::NONE,
-            ));
-            p.add(Shape::convex_polygon(
-                vec![xy(56., 1.), xy(76., 21.), xy(56., 21.)],
-                C::from_rgb(158, 192, 255),
-                Stroke::NONE,
-            ));
-            for (x, y) in [(60., 33.), (60., 43.), (49., 53.)] {
-                p.line_segment([xy(30., y), xy(x, y)], Stroke::new(3., C::WHITE));
-            }
-            ui.add_space(14.);
-            ui.label(RichText::new("KamiPDF").size(34.).strong());
-            ui.add_space(7.);
-            ui.label(RichText::new("Drop a PDF, PNG or JPEG file here.").size(17.));
-            ui.add_space(25.);
-            if ui
-                .add_sized(
-                    [206., 44.],
-                    Button::new(RichText::new("Open a document").size(16.).color(C::WHITE))
-                        .fill(BLUE),
-                )
-                .clicked()
-            {
-                self.run(ui.ctx(), "Open");
-            }
-            ui.add_space(8.);
-            if ui
-                .add_sized([206., 38.], Button::new("Create a blank PDF"))
-                .clicked()
-            {
-                self.run(ui.ctx(), "New");
-            }
-            ui.add_space(22.);
-            ui.weak("Ctrl+O   Open          Ctrl+N   New          Ctrl+S   Save as");
-        });
-    }
+    // Editor controls
     fn preferences(&mut self, save: bool) -> Result<()> {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().unwrap().join("Data");
@@ -959,27 +1119,28 @@ impl App {
             self.prompt = "Summarize this page.".into();
             let r = self.preferences(false);
             self.handle(r);
-            ctx.style_mut(|s| {
-                s.spacing.button_padding = vec2(10., 5.);
-                s.spacing.item_spacing = vec2(7., 6.);
-                s.text_styles
-                    .insert(TextStyle::Button, FontId::proportional(14.));
-            });
+            self.quality = 85;
+            self.start = 1;
+            theme(ctx, self.dark);
         }
         let r = self.check_task(ctx);
         self.handle(r);
         if ctx.style().visuals.dark_mode != self.dark {
-            ctx.set_visuals(if self.dark {
-                Visuals::dark()
-            } else {
-                Visuals::light()
-            });
+            theme(ctx, self.dark);
         }
         if ctx.input(|i| i.viewport().close_requested()) && self.docs.iter().any(|d| d.dirty) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.confirm = Some("Exit");
         }
-        if self.confirm.is_none() && self.dialog.is_none() {
+        if self.confirm.is_none()
+            && self.dialog.is_none()
+            && !self.settings
+            && self.image_menu.is_none()
+            && self.proposal.is_none()
+            && self.attachments.is_none()
+            && !self.properties
+            && self.pending.is_none()
+        {
             for p in ctx.input(|i| {
                 i.raw
                     .dropped_files
@@ -1005,8 +1166,7 @@ impl App {
                     }
                 }
                 if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::F)) {
-                    self.section = 1;
-                    self.tool = "";
+                    self.run(ctx, "Find");
                 }
                 if ctx.input(|i| i.key_pressed(Key::PageDown)) {
                     self.run(ctx, "Next")
@@ -1014,174 +1174,36 @@ impl App {
                 if ctx.input(|i| i.key_pressed(Key::PageUp)) {
                     self.run(ctx, "Previous")
                 }
+                if self.presentation
+                    && ctx.input(|i| i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::Space))
+                {
+                    self.run(ctx, "Next")
+                }
+                if self.presentation && ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                    self.run(ctx, "Previous")
+                }
+                if ctx.input(|i| i.key_pressed(Key::F11)) {
+                    self.run(ctx, "Full screen")
+                }
                 if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    if self.fullscreen {
+                        self.run(ctx, "Full screen")
+                    }
+                    self.auto = 0.;
+                    if let Ok(d) = self.doc() {
+                        d.hits.clear()
+                    }
                     self.points.clear();
                     self.tool = "";
                     self.panel = false;
                 }
             }
         }
-        TopBottomPanel::top("banner")
-            .frame(Frame::NONE.fill(NAVY).inner_margin(9))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("KamiPDF").size(20.).strong().color(C::WHITE));
-                    ui.label(RichText::new(format!("v{VERSION}")).color(C::LIGHT_BLUE));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.job.is_some() {
-                            self.btn(ui, "Cancel task")
-                        } else if self.release.is_some() {
-                            self.btn(ui, "Install")
-                        } else {
-                            self.btn(ui, "Check for updates")
-                        }
-                        if ui.button("Save settings").clicked() {
-                            let r = self.preferences(true);
-                            self.handle(r);
-                        }
-                    });
-                });
-            });
-        if !self.docs.is_empty() {
-            TopBottomPanel::top("files").show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    self.btn(ui, "Close");
-                    ScrollArea::horizontal().id_salt("files").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for i in 0..self.docs.len() {
-                                let t = &self.docs[i];
-                                let name = format!(
-                                    "{}{}",
-                                    if t.dirty { "* " } else { "" },
-                                    t.name.chars().take(36).collect::<String>()
-                                );
-                                if ui
-                                    .selectable_label(self.active == i, name)
-                                    .on_hover_text(&t.name)
-                                    .clicked()
-                                {
-                                    self.select(i);
-                                }
-                            }
-                        });
-                    });
-                });
-            });
+        if let Ok(d) = self.doc() {
+            let r = d.receive_images(ctx);
+            self.handle(r);
         }
-        TopBottomPanel::top("tools")
-            .frame(Frame::side_top_panel(&ctx.style()).inner_margin(9))
-            .show(ctx, |ui| self.ribbon(ui));
-        TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if !self.docs.is_empty() {
-                    self.btn(ui, "Previous");
-                    let d = &mut self.docs[self.active];
-                    let input = ui.add(
-                        TextEdit::singleline(&mut self.page_num)
-                            .hint_text((d.index + 1).to_string())
-                            .desired_width(42.),
-                    );
-                    if input.lost_focus() {
-                        if let Ok(n) = self.page_num.parse::<usize>() {
-                            d.index = n.clamp(1, d.n) - 1;
-                        }
-                        self.page_num.clear();
-                    }
-                    ui.label(format!("of {}", d.n));
-                    self.buttons(ui, &["Next", "Zoom out", "Zoom in"]);
-                    ui.separator();
-                }
-                if self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, &self.status);
-                } else {
-                    ui.label(&self.status);
-                }
-            });
-        });
-        if !self.docs.is_empty() {
-            SidePanel::left("pages")
-                .exact_width(145.)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    let d = &mut self.docs[self.active];
-                    ui.add_space(7.);
-                    ui.strong(format!("Pages   {}", d.n));
-                    ui.separator();
-                    ScrollArea::vertical().show_rows(ui, 167., d.n, |ui, rows| {
-                        if d.thumbs.len() > 42 {
-                            d.thumbs.clear();
-                        }
-                        for i in rows {
-                            ui.allocate_ui_with_layout(
-                                vec2(126., 167.),
-                                Layout::top_down(Align::Center),
-                                |ui| {
-                                    if !d.thumbs.contains_key(&i) {
-                                        if let Ok(t) = d.texture(ui.ctx(), i, 125.) {
-                                            d.thumbs.insert(i, t);
-                                        }
-                                    }
-                                    if let Some(t) = d.thumbs.get(&i) {
-                                        let s = t.size_vec2();
-                                        let sz = s * (111. / s.x).min(131. / s.y);
-                                        if ui
-                                            .add(
-                                                ImageButton::new((t.id(), sz))
-                                                    .selected(i == d.index),
-                                            )
-                                            .clicked()
-                                        {
-                                            d.index = i;
-                                            self.page_num.clear();
-                                        }
-                                    }
-                                    if ui
-                                        .selectable_label(i == d.index, format!("{}", i + 1))
-                                        .clicked()
-                                    {
-                                        d.index = i;
-                                        self.page_num.clear();
-                                    }
-                                },
-                            );
-                        }
-                    });
-                });
-        }
-        if self.panel {
-            SidePanel::right("result")
-                .default_width(300.)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.strong("Text");
-                        if ui.button("Copy").clicked() {
-                            ctx.copy_text(self.response.clone())
-                        }
-                        if ui.button("Hide").clicked() {
-                            self.panel = false;
-                        }
-                    });
-                    ScrollArea::vertical().show(ui, |ui| {
-                        ui.add(Label::new(&self.response).selectable(true).wrap());
-                    });
-                });
-        }
-        CentralPanel::default()
-            .frame(Frame::central_panel(&ctx.style()).fill(if self.dark {
-                C::from_rgb(32, 36, 44)
-            } else {
-                C::from_rgb(229, 235, 245)
-            }))
-            .show(ctx, |ui| {
-                if self.docs.is_empty() {
-                    self.home(ui);
-                } else {
-                    let r =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.page(ui)))
-                            .unwrap_or_else(|_| Err(anyhow::anyhow!("Cannot render this page.")));
-                    self.handle(r);
-                }
-            });
+        self.layout(ctx);
         if let Some(cmd) = self.dialog {
             Modal::new(Id::new("path")).show(ctx, |ui| {
                 ui.heading(cmd);

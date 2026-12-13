@@ -7,7 +7,7 @@ A portable PDF editor for Windows 10 and 11 (x64). The app, PDF engine and OCR r
 1. Get the portable ZIP from [Releases](https://github.com/effishen/KamiPDF/releases).
 2. Extract the complete ZIP to a folder where you can write files.
 3. Open the KamiPDF folder. Double-click **KamiPDF.exe**. Keep **Models** beside it for offline OCR.
-4. Select **Open** or drop a PDF, PNG or JPEG into the window. Use **New** for a blank A4 page.
+4. Select **Open file** or drop a PDF, PNG or JPEG into the window. Use **Create PDF** for a blank A4 page.
 5. Select **Save as** and enter a new PDF file name. The app does not overwrite an existing file.
 
 You can also drop a document onto the executable. Use Windows with DirectX 12 support. There is no installer, account or background service.
@@ -18,25 +18,45 @@ You can also drop a document onto the executable. Use Windows with DirectX 12 su
 
 | Tab | Procedure |
 |---|---|
-| Home | Open files in tabs. Select a thumbnail or enter a page number. Use Fit page or Fit width. Select Page text to copy text. Select Print for all pages or a range. |
-| Edit | Enter text to find. Select Find next to go to a matching page. Replace on page changes matches in supported text runs. Check spacing and font coverage. For new text, select Text, enter the words, then click the page. |
-| Annotate | Drag to draw a line, box, pen stroke or highlight. For a stamp, enter text and click the page. Page numbers adds a number to each page. Marks become part of the page. |
-| Pages | Rotate, move, duplicate or delete the current page. Insert a blank page or append another file. Extract saves one page. Drag to crop the view. Cropping leaves the hidden content in the file. |
-| Convert | Save the current page as PNG or JPEG. Export document text or compress a PDF. Compression can leave the size unchanged. |
-| Protect & Sign | Enter a password and select Open. To save a protected file, enter a password of 8 to 100 bytes and select Encrypt copy. Select Sign to draw, or Type signature to place text. These are visual marks only. |
-| AI | Enter the API base URL, model ID and optional key. Review the destination. Enter a question and select Send page. |
+| Home | Use the page panel or the page number. Select Continuous, Two pages or Slide show. With Select active, drag over text to copy it. Capture copies an image. Use Properties or Attachments to edit file details. |
+| Edit | Enter text to find. Select Find next. Replace changes matches within supported text runs on the page. To add text, select Text, enter the words and click the page. Select Image and drag to place a file. Use Edit images for existing images. |
+| Annotate | Drag to highlight, underline, strike out or draw. To add a note, enter a comment and drag a box. Open Comments to edit, reply or remove. Pen marks, shapes and stamps become page content. |
+| Pages | Rotate, move, duplicate, crop or delete a page. Append a file, or select Merge all to join the tabs in order. Use Extract to save a range to one PDF. Split creates a numbered PDF for each page. |
+| Convert | Export the current page as PNG or JPEG, or convert document text. Compress uses stream compression. The size can stay the same. Flatten and Clean scan create image-only copies. |
+| Forms | Select a field in the left panel. Enter a value or select a state. Select Apply. To create a field, select Text field or Check box, enter a unique name, then drag on the page. |
+| Protect & Sign | Use Encrypt copy with a password of 8 to 100 bytes. Select Sign to draw, Type signature for text, or Image sign to place a file. These are visual marks only. |
+| AI | Set the server and model. Enter your question. Review the destination and page range before you send. |
+
+Select the KamiPDF name to return to the start page. Recent files stay in memory for this session. Use Settings to change the theme or save the server and model.
+
+### Pages and printing
+
+Use page numbers such as `1, 3-5` or enter `all`. An empty range uses the current page for Extract, Turn left, Turn right, Delete range, Header, Footer, Watermark and Clear layers. Other range tools use all pages. Split adds a page number to the file name. Cropping leaves the hidden content in the PDF.
+
+For headers and footers, enter text such as `Page {page} of {total}` in Edit. Set the first number. Clear layers removes headers, footers and watermarks made with these tools. It does not remove other page content.
+
+Print sends page images to the Windows print dialog. For a new sheet layout, select Pages, select the layout and select Make sheets. Check the new tab. Then press Ctrl+P. For a booklet, use landscape paper and set the printer for two-sided printing. Flatten a copy first if the source has annotations. The poster layout uses four sheets per page.
+
+### Conversion
+
+- Open a TXT, DOCX, XLSX or PPTX file to import standard English text. Check the result for missing content. Images, formatting and formulas do not transfer. A slide with only images has no text to import.
+- Word exports editable paragraphs. Excel puts page numbers and text lines into two columns. Slides exports page images. These tools do not recreate Office layout or tables.
+- For multiple files, open the files in tabs. Select Convert. Choose the format beside All tabs. Select Batch ZIP. The range applies to each tab. Compress uses each complete document.
+- To add a link, select Edit, then Link. Enter a page number or an HTTPS URL. Drag a rectangle on the page. Check the link in another reader.
+
+Removing an image, attachment or annotation can leave its data in the PDF. Do not use these tools to remove confidential data.
 
 To remove sensitive content from one page, select **Protect & Sign → Redact page**. Drag over the area. KamiPDF makes a new image-only PDF with one page. Check the black area and the page contents. Save the new tab. The original file still contains the information. Repeat on the new tab for other areas.
 
 ### Scans
 
-Select **Convert → OCR** to read the current page offline. Select **Searchable copy** to add an invisible text layer to the current page in a new copy of the document. Use this on scans without a text layer. Check the words and their positions. The supplied models work best with printed English.
+Select **Convert → OCR** to read the current page offline. Select **OCR copy** for a searchable page or **OCR range** for several pages in a new copy. Use this on scans without a text layer. Check the words and their positions. The supplied models work best with printed English.
 
 ### AI and privacy
 
 For an OpenAI-compatible server, enter a base URL such as `http://127.0.0.1:8000/v1`. Use your server address if the model runs on a different computer. The app adds `/chat/completions`. Use HTTPS for a network connection. HTTP exposes the question, page text and key to network observers.
 
-**Send page** sends the current page's extracted text, your question and the selected model to that server. This can include hidden text. The server can keep a copy. Each request is independent. Cancel task ignores the result. It cannot recall a request.
+**Send page** sends the current page's extracted text, your question and the selected model to that server. This can include hidden text. The server can keep a copy. **Send range** uses the specified pages or all pages if the range is empty. Include previous answers sends the current chat history with the question. Clear chat removes the visible history. Suggest action sends the request without the PDF. Review the proposed page change before you apply it. Cancel task ignores the result. It cannot recall a request.
 
 **Save settings** writes the theme, server address and model to `Data/settings.json` beside the app. The API key stays in memory. Move the entire folder to move your settings. The app does not use AppData for its settings.
 
@@ -50,13 +70,13 @@ The app checks the release address, size and SHA-256 digest. It trusts the GitHu
 
 ### Keys
 
-Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Esc stops the drawing tool.
+Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.1.1
+## Limits in 0.2.0
 
 This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. The editor does not reflow paragraphs. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
 
-There is no Office conversion, form editor, certificate signing, scanner control, bulk processing, or Linux release yet. See [Feature coverage](FEATURES.md).
+Certificate signing, direct scanner control and the Linux release are pending. See [Feature coverage](FEATURES.md).
 
 ## Build for Windows
 

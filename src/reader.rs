@@ -1,0 +1,129 @@
+use crate::pdf::Bytes;
+use anyhow::{Result, ensure};
+use hayro::hayro_interpret::{font::Glyph, hayro_cmap::BfString, hayro_syntax::Pdf, *};
+use kurbo::{Affine, BezPath, Rect};
+pub type Area = [f32; 4];
+
+#[derive(Default)]
+pub struct TextMap {
+    pub spans: Vec<(String, Area)>,
+}
+impl Device<'_> for TextMap {
+    fn set_soft_mask(&mut self, _: Option<SoftMask<'_>>) {}
+    fn set_blend_mode(&mut self, _: BlendMode) {}
+    fn draw_path(&mut self, _: &BezPath, _: Affine, _: &Paint<'_>, _: &PathDrawMode) {}
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'_>>, _: BlendMode) {}
+    fn draw_image(&mut self, _: Image<'_, '_>, _: Affine) {}
+    fn pop_clip_path(&mut self) {}
+    fn pop_transparency_group(&mut self) {}
+    fn draw_glyph(
+        &mut self,
+        g: &Glyph<'_>,
+        t: Affine,
+        f: Affine,
+        _: &Paint<'_>,
+        _: &GlyphDrawMode,
+    ) {
+        if self.spans.len() >= 500_000 {
+            return;
+        }
+        let s = match g.as_unicode() {
+            Some(BfString::Char(c)) => c.to_string(),
+            Some(BfString::String(s)) => s,
+            None => return,
+        };
+        let r = (t * f).transform_rect_bbox(Rect::new(0., -190., 510., 810.));
+        if r.is_finite() {
+            self.spans
+                .push((s, [r.x0 as _, r.y0 as _, r.x1 as _, r.y1 as _]))
+        }
+    }
+}
+impl TextMap {
+    pub fn read(b: &Bytes, index: usize) -> Result<Self> {
+        let pdf = Pdf::new(b.clone()).map_err(|_| anyhow::anyhow!("Cannot read the page."))?;
+        let p = pdf
+            .pages()
+            .iter()
+            .nth(index)
+            .ok_or_else(|| anyhow::anyhow!("Missing page."))?;
+        let (w, h) = p.render_dimensions();
+        ensure!(w > 0. && h > 0., "Invalid page dimensions.");
+        let cache = InterpreterCache::new();
+        let mut ctx = Context::new(
+            p.initial_transform(true).to_kurbo(),
+            Rect::new(0., 0., w as _, h as _),
+            &cache,
+            p.xref(),
+            Default::default(),
+        );
+        let mut out = Self::default();
+        interpret_page(p, &mut ctx, &mut out);
+        for (_, r) in &mut out.spans {
+            r[0] /= w;
+            r[2] /= w;
+            r[1] /= h;
+            r[3] /= h;
+        }
+        Ok(out)
+    }
+    pub fn select(&self, [x, y, w, h]: Area) -> (String, Vec<Area>) {
+        let mut s = String::new();
+        let mut rects = vec![];
+        let mut prev: Option<Area> = None;
+        for (v, r) in &self.spans {
+            let cx = (r[0] + r[2]) * 0.5;
+            let cy = (r[1] + r[3]) * 0.5;
+            if cx < x || cx > w || cy < y || cy > h {
+                continue;
+            }
+            if let Some(a) = prev {
+                if (r[1] - a[1]).abs() > (a[3] - a[1]) * 0.6 {
+                    s.push('\n')
+                } else if r[0] - a[2] > (a[2] - a[0]) * 0.8 && !s.ends_with(' ') {
+                    s.push(' ')
+                }
+            }
+            s += v;
+            rects.push(*r);
+            prev = Some(*r);
+        }
+        (s, rects)
+    }
+    pub fn find(&self, query: &str) -> Vec<Vec<Area>> {
+        let mut s = String::new();
+        let mut map = vec![];
+        for (i, (v, _)) in self.spans.iter().enumerate() {
+            s += &v.to_lowercase();
+            map.resize(s.len(), i);
+        }
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return vec![];
+        }
+        s.match_indices(&q)
+            .take(5000)
+            .map(|(i, _)| {
+                self.spans[map[i]..=map[i + q.len() - 1]]
+                    .iter()
+                    .map(|s| s.1)
+                    .collect()
+            })
+            .collect()
+    }
+}
+pub fn dimensions(b: &Bytes) -> Result<Vec<[f32; 2]>> {
+    let pdf = Pdf::new(b.clone()).map_err(|_| anyhow::anyhow!("Cannot read the page tree."))?;
+    pdf.pages()
+        .iter()
+        .map(|p| {
+            let (w, h) = p.render_dimensions();
+            ensure!(
+                w.is_finite() && h.is_finite() && w > 0. && h > 0.,
+                "Invalid page size."
+            );
+            Ok([w, h])
+        })
+        .collect()
+}

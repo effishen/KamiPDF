@@ -1,9 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod convert;
+mod design;
 mod network;
 mod pdf;
 #[cfg(windows)]
 mod print;
+mod reader;
+mod tools;
 fn main() {
     if let Err(error) = run() {
         let message =
