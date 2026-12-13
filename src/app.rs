@@ -51,7 +51,9 @@ fn choose(ext: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut file = [0u16; 32768];
-    let filter = if ext.is_empty() {
+    let filter = if ext == "certificate" {
+        "Certificate or key\0*.pem;*.crt;*.cer;*.key;*.der\0All files\0*.*\0\0".to_owned()
+    } else if ext.is_empty() {
         "Documents\0*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.txt;*.docx;*.xlsx;*.pptx\0All files\0*.*\0\0"
             .to_owned()
     } else {
@@ -68,7 +70,7 @@ fn choose(ext: &str) -> Option<PathBuf> {
         dlg.lpstrFilter = filter.as_ptr();
         dlg.lpstrDefExt = end.as_ptr();
         dlg.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT;
-        let ok = if ext.is_empty() {
+        let ok = if ext.is_empty() || ext == "certificate" {
             dlg.Flags |= OFN_FILEMUSTEXIST;
             GetOpenFileNameW(&mut dlg)
         } else {
@@ -309,15 +311,32 @@ enum Job {
     Copy(Bytes, &'static str),
     Scanned(Bytes, String),
     Answer(String),
-    Chat(String, String),
+    Chat(String, String, Vec<usize>),
+    Matches(String, Vec<crate::passages::Passage>),
     Proposal(String, usize),
     Checked(Option<Release>),
     Install(Release, Vec<u8>),
 }
 #[derive(Default)]
+struct SignerForm {
+    verify: bool,
+    certificate: String,
+    key: String,
+    password: zeroize::Zeroizing<String>,
+    output: String,
+}
+#[derive(Default)]
 pub struct App {
+    signer: Option<SignerForm>,
+    matches: Option<(String, Vec<crate::passages::Passage>, Bytes)>,
+    citations: Vec<usize>,
+    citation_source: Option<Bytes>,
+    block_list: Option<Vec<crate::reflow::Block>>,
+    reflow: Option<(Bytes, usize, crate::reflow::Block)>,
+    simple_ribbon: bool,
     pad: Option<marks::Pad>,
     mark: marks::Mark,
+    mark_range: String,
     settings: bool,
     #[cfg(windows)]
     speech: Option<mpsc::Sender<()>>,
@@ -422,13 +441,19 @@ impl App {
         self.entry_id = None;
         self.range.clear();
         self.placement = None;
+        self.mark_range.clear();
         self.properties = false;
         self.attachments = None;
         self.image_menu = None;
+        self.block_list = None;
+        self.reflow = None;
         self.password.clear();
         self.owner.clear();
         self.deny = [false; 4];
         self.history.clear();
+        self.matches = None;
+        self.citations.clear();
+        self.citation_source = None;
         self.proposal = None;
         self.share_history = false;
         self.label.clear();
@@ -516,6 +541,7 @@ impl App {
             Job::Scanned(b, s) => {
                 self.add("Searchable.pdf".into(), b)?;
                 self.doc()?.dirty = true;
+                self.citations.clear();
                 self.response = s;
                 self.panel = true;
                 self.say("Check the text in the new searchable copy.");
@@ -534,7 +560,16 @@ impl App {
                 self.proposal = Some((action, index, b));
                 self.say("Review the proposed action.");
             }
-            Job::Chat(q, a) => {
+            Job::Matches(question, items) => {
+                let bytes = self.answer_tab.clone().context("Missing document.")?;
+                ensure!(
+                    Arc::ptr_eq(&bytes, &self.doc()?.bytes),
+                    "The document changed. Search again."
+                );
+                self.matches = Some((question, items, bytes));
+                self.say("Review the matching text. No request has been sent.");
+            }
+            Job::Chat(q, a, pages) => {
                 ensure!(
                     self.docs
                         .get(self.active)
@@ -542,6 +577,8 @@ impl App {
                         .is_some_and(|(a, b)| Arc::ptr_eq(&a.bytes, b)),
                     "The source document changed."
                 );
+                self.citations = crate::passages::citations(&a, &pages);
+                self.citation_source = self.answer_tab.clone();
                 self.history.push((q, a));
                 if self.history.len() > 12 {
                     self.history.remove(0);
@@ -564,6 +601,7 @@ impl App {
                         .is_some_and(|(a, b)| Arc::ptr_eq(&a.bytes, b)),
                     "The document changed. Run the request again."
                 );
+                self.citations.clear();
                 self.response = s;
                 self.panel = true;
                 self.say("Text is ready.");
@@ -619,7 +657,8 @@ impl App {
                 "Use an image smaller than 50 MB."
             );
             self.placement = Some(image::open(path)?);
-            self.tool = "Image";
+            self.tool = what;
+            self.mark_range.clear();
             self.say("Drag on the page to place the image.");
             return Ok(());
         }
@@ -922,6 +961,8 @@ impl App {
             }
             "Next" | "Previous" => {
                 let d = self.doc()?;
+                d.hits.clear();
+                d.search = None;
                 d.index = if cmd == "Next" {
                     (d.index + 1).min(d.n - 1)
                 } else {
@@ -939,6 +980,63 @@ impl App {
             "Delete" | "Duplicate" | "Insert blank" | "Earlier" | "Later" => {
                 self.doc()?.edit(|d, i, _| pdf::arrange(d, i, cmd, None))?;
                 self.say("Page list updated.");
+            }
+            "Certificate" | "Verify signature" => {
+                self.doc()?;
+                ensure!(self.job.is_none(), "Wait until the current task finishes.");
+                self.signer = Some(SignerForm {
+                    verify: cmd == "Verify signature",
+                    ..Default::default()
+                });
+            }
+            "Run certificate" => {
+                let bytes = self.doc()?.bytes.clone();
+                let form = self
+                    .signer
+                    .take()
+                    .context("Select the signing certificate.")?;
+                self.task(
+                    ctx,
+                    "Checking the PDF and certificate offline…",
+                    move || {
+                        let certificate = PathBuf::from(form.certificate);
+                        if form.verify {
+                            Ok(Job::Answer(crate::certificate::verify(
+                                &bytes,
+                                &certificate,
+                            )?))
+                        } else {
+                            let output = PathBuf::from(form.output);
+                            ensure!(!output.try_exists()?, "Choose a new PDF name.");
+                            let data = crate::certificate::sign(
+                                &bytes,
+                                &certificate,
+                                &PathBuf::from(form.key),
+                                &form.password,
+                            )?;
+                            Ok(Job::Export(output, data))
+                        }
+                    },
+                )?;
+            }
+            "Edit text" => {
+                let d = self.doc()?;
+                self.block_list = Some(crate::reflow::list(&d.bytes, d.index)?);
+            }
+            "Mark highlight" | "Mark underline" | "Mark strikeout" => {
+                let color = self.color;
+                let mode = match cmd {
+                    "Mark highlight" => "Highlight",
+                    "Mark underline" => "Underline",
+                    _ => "Strikeout",
+                };
+                let d = self.doc()?;
+                let hits = d.hits.clone();
+                d.edit(|doc, i, id| {
+                    crate::reflow::markup(doc, id, &hits, mode, color)?;
+                    Ok(i)
+                })?;
+                self.say("Marked the selected text.");
             }
             "Find" => {
                 self.section = 1;
@@ -990,6 +1088,7 @@ impl App {
                 self.say("Check the new text and the spacing before you save.");
             }
             "Page text" => {
+                self.citations.clear();
                 let d = self.doc()?;
                 self.response = pdf::text(&d.bytes, Some(d.index))?;
                 self.panel = true;
@@ -1036,7 +1135,31 @@ impl App {
                     Ok(Job::Proposal(suggestion,i))
                 })?;
             }
-            "Send page" | "Send range" => {
+            "Send matches" => {
+                let (q, items, bytes) = self
+                    .matches
+                    .as_ref()
+                    .context("Find matching passages first.")?;
+                ensure!(
+                    self.docs
+                        .get(self.active)
+                        .is_some_and(|d| Arc::ptr_eq(&d.bytes, bytes)),
+                    "The document changed. Search again."
+                );
+                let (text, ids) = crate::passages::prepare(items)?;
+                let (u, m, k, q) = (
+                    self.endpoint.clone(),
+                    self.model.clone(),
+                    self.key.clone(),
+                    q.clone(),
+                );
+                self.task(ctx, "Waiting for the AI server…", move || {
+                    let answer = network::ask(&u, &m, &k, &crate::passages::question(&q), &text)?;
+                    Ok(Job::Chat(q, answer, ids))
+                })?;
+                self.matches = None;
+            }
+            "Send page" | "Send range" | "Find passages" => {
                 let d = self.doc()?;
                 let (b, i) = (d.bytes.clone(), d.index);
                 let selected = tools::range(
@@ -1056,6 +1179,13 @@ impl App {
                     self.key.clone(),
                     self.prompt.clone(),
                 );
+                if cmd == "Find passages" {
+                    self.task(ctx, "Searching the PDF on this computer…", move || {
+                        let items = crate::passages::search(&b, &q, &selected)?;
+                        Ok(Job::Matches(q, items))
+                    })?;
+                    return Ok(());
+                }
                 let history = if self.share_history {
                     self.history.clone()
                 } else {
@@ -1064,14 +1194,14 @@ impl App {
                 self.task(ctx, "Waiting for the AI server…", move || {
                     let doc = lopdf::Document::load_mem(&b)?;
                     let mut text = String::new();
-                    for page in selected {
-                        text += &format!(
-                            "Page {}\n{}\n",
-                            page + 1,
-                            doc.extract_text(&[page as u32 + 1])?
-                        );
+                    let mut has_text = false;
+                    for &page in &selected {
+                        let part = doc.extract_text_with_limit(&[page as u32 + 1], 16_000_000)?;
+                        has_text |= !part.trim().is_empty();
+                        text += &format!("Page {}\n{}\n", page + 1, part);
                         ensure!(text.len() < 500_000, "Choose fewer pages.");
                     }
+                    ensure!(has_text, "No page text. Use OCR first.");
                     let mut ask = String::new();
                     for (question, answer) in history {
                         ask +=
@@ -1082,8 +1212,8 @@ impl App {
                         ask.len() <= 200_000 && !q.trim().is_empty(),
                         "Enter a question or clear the history."
                     );
-                    let answer = network::ask(&u, &m, &k, &ask, &text)?;
-                    Ok(Job::Chat(q, answer))
+                    let answer = network::ask(&u, &m, &k, &crate::passages::question(&ask), &text)?;
+                    Ok(Job::Chat(q, answer, selected))
                 })?;
             }
             "Check for updates" => {
@@ -1284,6 +1414,7 @@ impl App {
             }
             _ => {
                 self.tool = cmd;
+                self.mark_range.clear();
                 self.say(if matches!(cmd, "Text" | "Stamp" | "Type signature") {
                     "Enter the text. Then click the page."
                 } else {
@@ -1315,12 +1446,13 @@ impl App {
             std::fs::write(
                 path,
                 serde_json::to_vec_pretty(
-                    &serde_json::json!({"dark":self.dark,"endpoint":self.endpoint,"model":self.model}),
+                    &serde_json::json!({"dark":self.dark,"endpoint":self.endpoint,"model":self.model,"compact":self.simple_ribbon}),
                 )?,
             )?;
             self.say("Saved the theme, server and model. The API key stays in memory.");
         } else if path.try_exists()? {
             let j: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            self.simple_ribbon = j["compact"].as_bool().unwrap_or(false);
             self.dark = j["dark"].as_bool().unwrap_or(false);
             if let Some(s) = j["endpoint"].as_str() {
                 self.endpoint = s.into()
@@ -1356,10 +1488,13 @@ impl App {
         }
         if self.confirm.is_none()
             && self.dialog.is_none()
+            && self.signer.is_none()
             && !self.settings
             && self.pad.is_none()
             && !self.share
             && self.image_menu.is_none()
+            && self.block_list.is_none()
+            && self.matches.is_none()
             && self.web_target.is_none()
             && self.proposal.is_none()
             && self.attachments.is_none()

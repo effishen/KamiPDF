@@ -558,11 +558,11 @@ impl App {
             ui.add_space(-4.);ui.separator();ui.add_space(-4.);
             let names:&[&'static str]=match self.section{
                 0=>&["Select","Hand","|","Fit page","Fit width","Two pages","Continuous","Auto scroll","Slide show","|","Capture","OCR","OCR area","Page text",#[cfg(windows)]"Read aloud","Find","Properties","Attachments","Full screen"],
-                1=>&["Select","Text","Paragraph","Image","Edit images","Link","|","Find next","Replace on page","|","Header","Footer","Watermark","Remove layers"],
+                1=>&["Select","Edit text","Text","Paragraph","Image","Edit images","Link","|","Find next","Replace on page","|","Header","Footer","Watermark","Remove layers"],
                 2=>&["Select","Highlight","Underline","Strikeout","|","Pen","Line","Arrow","Box","Ellipse","|","Note","Stamp","My marks","Comments","Page numbers"],
                 3=>&["Rotate left","Rotate right","Earlier","Later","Duplicate","Insert blank","Crop","Delete","|","Append","Merge all","Split","Extract"],
                 4=>&["Word","Excel","PowerPoint","|","Text file","RTF","HTML","XML","PNG","JPEG","|","Compress","Flatten","Clean scan",#[cfg(windows)]"From scanner","OCR","Searchable copy","OCR range"],
-                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","My marks","|","Redact page","Redact range"],
+                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","My marks","|","Certificate","Verify signature","|","Redact page","Redact range"],
                 6=>&[],
                 _=>&["Select","Forms","Text field","Check box","Text","Sign","Type signature","Image sign","My marks","Flatten"],
             };
@@ -573,8 +573,17 @@ impl App {
                         if cmd=="|"{ui.add(Separator::default().vertical().spacing(10.));continue}
                         let selected=match cmd{"Select"=>self.tool.is_empty(),"Continuous"=>self.continuous,"Two pages"=>self.double,"Auto scroll"=>self.auto>0.,"Fit page"=>self.zoom==0.,"Fit width"=>self.zoom<0.,_=>self.tool==cmd};
                         let title=match cmd{"Replace on page"=>"Replace","Searchable copy"=>"OCR copy","Page numbers"=>"Numbers","PowerPoint"=>"Slides","Remove layers"=>"Clear layers",_=>cmd};
-                        if button(ui,cmd,title,selected,false).clicked(){self.run(ctx,cmd)}
+                        if button(ui,cmd,title,selected,self.simple_ribbon||ctx.screen_rect().width()<1000.||ctx.screen_rect().height()<650.).clicked(){self.run(ctx,cmd)}
                     }
+                });
+            }
+            if self.docs.get(self.active).is_some_and(|d|!d.hits.is_empty()&&d.search.is_none()){
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong("Selected text");
+                    for (cmd,label) in [("Mark highlight","Highlight"),("Mark underline","Underline"),("Mark strikeout","Strikeout")]{
+                        if ui.button(label).clicked(){self.run(ctx,cmd)}
+                    }
+                    if ui.button("Clear selection").clicked(){self.docs[self.active].hits.clear();}
                 });
             }
             if self.section==6{
@@ -590,12 +599,13 @@ impl App {
                     if action(ui,"Send page"){self.run(ctx,"Send page")}
                     self.range_box(ui,"All pages");
                     if ui.button("Send range").clicked(){self.run(ctx,"Send range")}
+                    if ui.button("Find passages").on_hover_text("Search locally for the terms in the question. Choose excerpts before sending.").clicked(){self.run(ctx,"Find passages")}
                     if ui.button("Translate").clicked(){self.prompt="Translate the selected text into English.".into();}
                 });
                 ui.horizontal_wrapped(|ui|{
                     if ui.button("Suggest action").on_hover_text("Send the request only. Check the proposed page change before you apply it.").clicked(){self.run(ctx,"Suggest action")}
                     ui.checkbox(&mut self.share_history,"Include previous answers");
-                    if ui.button("Clear chat").clicked(){self.history.clear();self.panel=false;self.response.clear();}
+                    if ui.button("Clear chat").clicked(){self.history.clear();self.citations.clear();self.panel=false;self.response.clear();}
                     ui.weak("Send shares the selected page text and question. This can include hidden text.");
                 });
             }else if self.section!=0{
@@ -632,16 +642,20 @@ impl App {
                         ui.label("Restrict");
                         for (flag,label) in self.deny.iter_mut().zip(["Print","Copy","Edit","Forms"]){ui.checkbox(flag,label);}
                         if self.tool=="Redact range"{self.range_box(ui,"All pages");ui.weak("Drag to mask this area on each selected page. All pages become images.");}
-                        else{ui.weak("Permissions depend on the reader. Signatures are visual marks.");}
+                        else{ui.weak("Use Certificate for digital signing. Drawn and typed marks are visual only.");}
                     }
                     if self.section==1||matches!(self.tool,"Text"|"Note"|"Type signature"|"Stamp"|"Text field"|"Check box"){
                         let hint=match self.tool{"Note"=>"Comment","Link"=>"URL or page number","Check box"|"Text field"=>"Unique field name",_=>"Text or {page} of {total}"};
-                        if self.tool=="Paragraph"{
+                        if matches!(self.tool,"Paragraph"|"Reflow"){
                             ui.add(TextEdit::multiline(&mut self.label).desired_rows(2).desired_width(230.).hint_text("Enter a paragraph and drag a text box."));
                             let fonts=["Helvetica","Helvetica Bold","Times","Times Italic","Courier"];
                             ComboBox::from_id_salt("paragraph font").selected_text(fonts[self.paragraph_style]).show_ui(ui,|ui|{for (i,v) in fonts.iter().enumerate(){ui.selectable_value(&mut self.paragraph_style,i,*v);}});
                         }else{ui.add(TextEdit::singleline(&mut self.label).desired_width(200.).hint_text(hint));}
                         ui.add(DragValue::new(&mut self.font_size).range(6.0..=144.0).suffix(" pt"));
+                    }
+                    if matches!(self.tool,"Stamp"|"Type signature"|"Saved ink"|"Image sign"|"Sign"){
+                        ui.label("Place on");
+                        ui.add(TextEdit::singleline(&mut self.mark_range).desired_width(96.).hint_text("This page")).on_hover_text("Enter pages such as 1, 3-5 or all.");
                     }
                     if matches!(self.section,1|2|5|7){ui.color_edit_button_srgb(&mut self.color);}
                     if self.section==2{ui.weak("Drag to mark an area. Select Comments to edit notes or remove annotations.");}
@@ -803,6 +817,28 @@ impl App {
                     });
                     ui.separator();
                     ScrollArea::vertical().show(ui, |ui| {
+                        if !self.citations.is_empty()
+                            && self
+                                .docs
+                                .get(self.active)
+                                .zip(self.citation_source.as_ref())
+                                .is_some_and(|(d, b)| Arc::ptr_eq(&d.bytes, b))
+                        {
+                            ui.label("Pages cited in the latest answer");
+                            ui.horizontal_wrapped(|ui| {
+                                for &i in &self.citations {
+                                    if ui.link(format!("Page {}", i + 1)).clicked() {
+                                        let d = &mut self.docs[self.active];
+                                        d.index = i;
+                                        d.scroll_page = None;
+                                        d.hits.clear();
+                                        self.page_num.clear();
+                                    }
+                                }
+                            });
+                            ui.weak("Check the source. The model can cite a wrong page.");
+                            ui.separator();
+                        }
                         ui.add(Label::new(&self.response).selectable(true).wrap());
                     });
                 });
@@ -1050,8 +1086,110 @@ impl App {
                     self.handle(result);
                 });
         }
+        if let Some(form) = &mut self.signer {
+            let mut run = false;
+            let mut cancel = false;
+            Modal::new(Id::new("certificate details")).show(ctx,|ui|{
+                ui.set_width(480.);
+                ui.heading(if form.verify{"Verify a PDF signature"}else{"Sign a PDF copy"});
+                ui.add_space(6.);
+                ui.label(if form.verify{"Choose the known signer’s P-256 certificate from a trusted source. KamiPDF checks one supported signature and the complete file. It cannot check the certificate chain or revocation."}else{"Use your P-256 certificate and a PKCS#8 PEM key. Keys stay on this computer. The new PDF is unencrypted. Signing adds an invisible field and uses this computer’s clock."});
+                ui.separator();
+                let path=|ui:&mut Ui,label:&str,ext:&str,target:&mut String|{
+                    ui.label(label);
+                    ui.horizontal(|ui|{
+                        ui.add(TextEdit::singleline(target).desired_width(350.));
+                        if cfg!(windows)&&ui.button("Browse…").clicked(){if let Some(p)=choose(ext){*target=p.to_string_lossy().to_string()}}
+                    });
+                };
+                path(ui,"X.509 certificate","certificate",&mut form.certificate);
+                if !form.verify{
+                    path(ui,"Private key","certificate",&mut form.key);
+                    ui.label("Key password");
+                    ui.add(TextEdit::singleline(&mut *form.password).password(true).desired_width(350.).hint_text("Leave blank for an unencrypted key"));
+                    path(ui,"New PDF file","pdf",&mut form.output);
+                }
+                ui.add_space(8.);
+                ui.horizontal(|ui|{
+                    let ready=!form.certificate.is_empty()&&(form.verify||!form.key.is_empty()&&!form.output.is_empty());
+                    ui.add_enabled_ui(ready,|ui|run=action(ui,if form.verify{"Verify"}else{"Sign copy"}));
+                    cancel=ui.button("Cancel").clicked();
+                });
+            });
+            if cancel {
+                self.signer = None;
+            }
+            if run {
+                self.run(ctx, "Run certificate")
+            }
+        }
+        if let Some((q, items, _)) = &mut self.matches {
+            let mut send = false;
+            let mut cancel = false;
+            Modal::new(Id::new("excerpt review")).show(ctx,|ui|{
+                ui.set_width(540.);
+                ui.heading("Review matching passages");
+                ui.label(&*q);
+                ui.label("Only checked passages and this question go to the server. The text can include hidden content. Chat history stays here.");
+                ui.strong(&self.endpoint);
+                ui.separator();
+                ScrollArea::vertical().max_height(ctx.screen_rect().height()*0.45).show(ui,|ui|{
+                    for (i,item) in items.iter_mut().enumerate(){ui.push_id(i,|ui|{
+                        ui.checkbox(&mut item.include,format!("Page {}",item.page+1));
+                        ui.add(Label::new(&item.text).wrap().selectable(true));
+                        ui.separator();
+                    });}
+                });
+                ui.horizontal(|ui|{
+                    ui.add_enabled_ui(items.iter().any(|p|p.include),|ui|{send=action(ui,"Send selected");});
+                    cancel=ui.button("Cancel").clicked();
+                });
+            });
+            if cancel {
+                self.matches = None;
+                self.say("Search closed. Nothing sent.");
+            }
+            if send {
+                self.run(ctx, "Send matches")
+            }
+        }
+        if let Some(blocks) = &self.block_list {
+            let mut choice = None;
+            let mut close = false;
+            Modal::new(Id::new("reflow text")).show(ctx,|ui|{
+                ui.set_width(520.);
+                ui.heading("Edit existing text");
+                ui.label("Select a block. Edit the words in the toolbar. Drag a new box on the same page to replace the block.");
+                ui.weak("Only supported fonts appear here. Use Redact for confidential data.");
+                ui.separator();
+                ScrollArea::vertical().max_height((ctx.screen_rect().height()*0.55).min(450.)).show(ui,|ui|{
+                    for (i,b) in blocks.iter().enumerate(){
+                        ui.push_id(i,|ui|{
+                            if ui.add(Button::new(shorten(&b.text,175)).wrap().min_size(vec2(508.,38.))).clicked(){choice=Some(b.clone());}
+                        });
+                    }
+                });
+                if ui.button("Cancel").clicked(){close=true}
+            });
+            if let Some(b) = choice {
+                self.label = b.text.clone();
+                self.font_size = b.size.clamp(6., 144.);
+                self.color = [20, 20, 20];
+                self.paragraph_style = b.style;
+                let d = &self.docs[self.active];
+                self.reflow = Some((d.bytes.clone(), d.index, b));
+                self.tool = "Reflow";
+                self.section = 1;
+                self.say("Change the text and drag a replacement box on the original page.");
+                close = true;
+            }
+            if close {
+                self.block_list = None
+            }
+        }
         if let Some(pad) = &mut self.pad {
             if let Some(use_mark) = pad.show(ctx) {
+                self.mark_range.clear();
                 let mark = self.pad.take().unwrap().draft;
                 if use_mark {
                     self.color = mark.color;
@@ -1075,7 +1213,7 @@ impl App {
         if self.settings {
             Modal::new(Id::new("options")).show(ctx,|ui|{
             ui.set_width(390.);ui.heading("Settings");ui.add_space(8.);
-            ui.checkbox(&mut self.dark,"Dark mode");
+            ui.checkbox(&mut self.dark,"Dark mode");ui.checkbox(&mut self.simple_ribbon,"Use small toolbar icons without labels");
             if let Some(d)=self.docs.get_mut(self.active){
                 if ui.checkbox(&mut d.recovery,"Keep a recovery copy for this tab").changed()&&!d.recovery{
                     if let Err(e)=d.clean_backup(){self.error=true;self.status=e.to_string();}
@@ -1506,7 +1644,23 @@ impl App {
                         }
                         if r.dragged() || r.drag_stopped() {
                             if let Some(pos) = r.interact_pointer_pos() {
-                                self.points.push(relative(pos))
+                                let mut xy = relative(pos);
+                                if ui.input(|i| i.modifiers.shift)
+                                    && matches!(self.tool, "Image" | "Image sign")
+                                {
+                                    if let (Some(img), Some(&[x, y])) =
+                                        (self.placement.as_ref(), self.points.first())
+                                    {
+                                        let ratio = (img.width() as f32 / img.height() as f32)
+                                            * rect.height()
+                                            / rect.width();
+                                        let dy = xy[1] - y;
+                                        let dx = xy[0] - x;
+                                        let h = dy.abs().min(dx.abs() / ratio);
+                                        xy = [x + dx.signum() * h * ratio, y + dy.signum() * h];
+                                    }
+                                }
+                                self.points.push(xy)
                             }
                             if self.points.len() > 1 {
                                 let a = screen(self.points[0]);
@@ -1607,6 +1761,7 @@ impl App {
                         "No selectable text. Use OCR for scanned pages."
                     );
                     d.hits = hits;
+                    d.search = None;
                     ctx.copy_text(s);
                     self.say("Copied selected text.");
                 }
@@ -1660,55 +1815,109 @@ impl App {
                     self.say("Check the new image-only page. Save it as a separate PDF.");
                 }
                 tool => {
-                    d.edit(|doc, i, id| {
-                        match tool {
-                            "Saved ink" => self.mark.place(doc, id, area)?,
-                            "Paragraph" => tools::paragraph(
-                                doc,
-                                id,
-                                &pts,
-                                &self.label,
-                                self.paragraph_style,
-                                self.font_size,
-                                self.color,
-                            )?,
-                            "Move image" => {
-                                tools::edit_image(doc, id, self.image_index, tool, None, &pts)?;
+                    if tool == "Reflow" {
+                        ensure!(
+                            self.reflow
+                                .as_ref()
+                                .is_some_and(
+                                    |(bytes, p, _)| Arc::ptr_eq(bytes, &d.bytes) && *p == index
+                                ),
+                            "Select the original block again."
+                        );
+                    }
+                    let chosen = if matches!(
+                        tool,
+                        "Stamp" | "Type signature" | "Saved ink" | "Image sign" | "Sign"
+                    ) {
+                        tools::range(&self.mark_range, d.n, index)?
+                    } else {
+                        vec![index]
+                    };
+                    if tool == "Image sign" {
+                        let img = self.placement.as_ref().context("Select an image.")?;
+                        ensure!(
+                            img.as_bytes().len().saturating_mul(chosen.len()) <= 300_000_000,
+                            "Use a smaller image or fewer pages."
+                        );
+                    }
+                    let count = chosen.len();
+                    d.edit(|doc, i, _| {
+                        let ids = doc.page_iter().collect::<Vec<_>>();
+                        for page in chosen {
+                            let id = *ids.get(page).context("Missing page.")?;
+                            match tool {
+                                "Saved ink" => self.mark.place(doc, id, area)?,
+                                "Reflow" => {
+                                    let (_, _, block) =
+                                        self.reflow.as_ref().context("Select a text block.")?;
+                                    crate::reflow::remove(doc, id, block)?;
+                                    tools::paragraph(
+                                        doc,
+                                        id,
+                                        &pts,
+                                        &self.label,
+                                        self.paragraph_style,
+                                        self.font_size,
+                                        self.color,
+                                    )?;
+                                }
+                                "Paragraph" => tools::paragraph(
+                                    doc,
+                                    id,
+                                    &pts,
+                                    &self.label,
+                                    self.paragraph_style,
+                                    self.font_size,
+                                    self.color,
+                                )?,
+                                "Move image" => {
+                                    tools::edit_image(doc, id, self.image_index, tool, None, &pts)?;
+                                }
+                                "Image" | "Image sign" => {
+                                    let [x, y, r, t] = tools::area(doc, id, &pts)?;
+                                    let img = self.placement.clone().context("Select an image.")?;
+                                    let img = match pdf::rotation(doc, id) {
+                                        90 => img.rotate270(),
+                                        180 => img.rotate180(),
+                                        270 => img.rotate90(),
+                                        _ => img,
+                                    };
+                                    pdf::put_image(doc, id, img, x, y, r - x, t - y)?;
+                                }
+                                "Check box" | "Text field" | "Link" | "Note" | "Highlight"
+                                | "Strikeout" | "Underline" => {
+                                    tools::annotation(doc, id, tool, &pts, &self.label, self.color)?
+                                }
+                                _ => pdf::mark(
+                                    doc,
+                                    id,
+                                    tool,
+                                    &pts,
+                                    &self.label,
+                                    self.font_size,
+                                    self.color,
+                                )?,
                             }
-                            "Image" => {
-                                let [x, y, r, t] = tools::area(doc, id, &pts)?;
-                                let img = self.placement.clone().context("Select an image.")?;
-                                let img = match pdf::rotation(doc, id) {
-                                    90 => img.rotate270(),
-                                    180 => img.rotate180(),
-                                    270 => img.rotate90(),
-                                    _ => img,
-                                };
-                                pdf::put_image(doc, id, img, x, y, r - x, t - y)?;
-                            }
-                            "Check box" | "Text field" | "Link" | "Note" | "Highlight"
-                            | "Strikeout" | "Underline" => {
-                                tools::annotation(doc, id, tool, &pts, &self.label, self.color)?
-                            }
-                            _ => pdf::mark(
-                                doc,
-                                id,
-                                tool,
-                                &pts,
-                                &self.label,
-                                self.font_size,
-                                self.color,
-                            )?,
                         }
                         Ok(i)
                     })?;
+                    if tool == "Reflow" {
+                        self.reflow = None;
+                        self.tool = "";
+                    }
                     if tool == "Move image" {
                         self.tool = "";
                     }
                     if tool == "Note" {
                         self.sidebar = 2;
                     }
-                    self.say("Change applied. Select Save as to keep it.");
+                    if count > 1 {
+                        self.say(format!(
+                            "Applied the mark to {count} pages. Check them before you save."
+                        ));
+                    } else {
+                        self.say("Change applied. Select Save as to keep it.");
+                    }
                 }
             }
         }

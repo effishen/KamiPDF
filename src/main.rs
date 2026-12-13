@@ -1,14 +1,17 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod certificate;
 mod convert;
 mod design;
 #[cfg(windows)]
 mod native;
 mod network;
+mod passages;
 mod pdf;
 #[cfg(windows)]
 mod print;
 mod reader;
+mod reflow;
 mod slides;
 mod tools;
 fn main() {

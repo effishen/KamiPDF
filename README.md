@@ -44,11 +44,32 @@ For headers and footers, enter text such as `Page {page} of {total}` in Edit. Se
 
 Print sends page images to the Windows print dialog. For multiple documents, select **Pages → Print all tabs**. The page numbers count from the first page of the first tab. For a new sheet layout, select Pages, select the layout and select Make sheets. Check the new tab. Then press Ctrl+P. For a booklet, use landscape paper and set the printer for two-sided printing. Flatten a copy first if the source has annotations. The poster layout uses four sheets per page.
 
+### Edit a text block
+
+1. Select **Edit → Edit text**. Select a block in the list. The list shows simple English text in supported standard PDF fonts.
+2. Change the text in the toolbar. Check the font, size and colour.
+3. Drag a box on the same page. The app replaces the original block and wraps the new text inside the box. If the text does not fit, use a larger box or a smaller font.
+4. Check the result. Press Ctrl+Z to undo the change. Use Redact to remove sensitive content.
+
+To mark existing words, select **Select** and drag across the text. Choose Highlight, Underline or Strikeout. The marks follow the selected lines.
+
+At small window sizes the toolbar shows icons. Point to an icon to see its name. Use Settings to keep small icons on large screens.
+
 ### Sign and share
 
 - Select **My marks** in Annotate, Protect & Sign or Forms. Type text, choose a stamp or draw a signature. Select **Use on page**. Click to place text or drag a box for ink.
+- To repeat a signature or stamp, enter page numbers in **Place on**. For example, enter `1, 3-5` or `all`. Leave the box empty for the current page. Hold Shift while you place a signature image to keep its proportions.
 - To keep a mark, enter a name and select **Save unencrypted copy**. This writes a mark file in Data beside the app. Anyone with access to this file can copy the mark. Use **Load** to reuse a mark or **Delete** to remove it.
 - Select **Share → Save mail draft** to create an EML file with the current PDF attached. The attachment includes unsaved changes and has no password. KamiPDF does not send the message.
+
+### Offline digital signature
+
+1. Open an unsigned PDF. Check the document before signing. Add a visual mark first if necessary.
+2. Select **Protect & Sign → Certificate**. Choose an X.509 P-256 certificate in PEM or DER format. Choose the matching PKCS#8 PEM private key. For an encrypted key, enter the key password.
+3. Choose a new file name and select **Sign copy**. The new PDF is unencrypted. The app adds an invisible signature field. It uses the local clock.
+4. Open the signed file. Select **Verify signature**. Choose a known copy of the signer’s certificate from a trusted source. Check its SHA-256 fingerprint with the signer.
+
+The check supports a single detached CMS signature in the KamiPDF profile. It checks the file against the selected certificate. It does not check the certificate chain, revocation or a trusted timestamp. An unsupported signature needs a separate verifier. P-256 is a conventional signature. It does not provide post-quantum protection.
 
 ### Conversion
 
@@ -78,7 +99,9 @@ For an OpenAI-compatible server, enter a base URL such as `http://127.0.0.1:8000
 
 **Send page** sends the current page's extracted text, your question and the selected model to that server. This can include hidden text. The server can keep a copy. **Send range** uses the specified pages or all pages if the range is empty. Include previous answers sends the current chat history with the question. Clear chat removes the visible history. Suggest action sends the request without the PDF. Review the proposed page change before you apply it. Cancel task ignores the result. It cannot recall a request.
 
-**Save settings** writes the theme, server address and model to `Data/settings.json` beside the app. The API key stays in memory. Move the entire folder to move your settings. The app does not use AppData for its settings.
+For long documents, enter a question with specific terms and select **Find passages**. The app searches locally. Review up to eight matches. Clear the check boxes for passages you want to exclude. **Send selected** sends the question and checked passages without chat history. Check any page references in the response. The app links only to pages sent in that request.
+
+**Save settings** writes the theme, toolbar preference, server address and model to `Data/settings.json` beside the app. The API key stays in memory. Move the entire folder to move your settings. The app does not use AppData for its settings.
 
 ### Update
 
@@ -92,11 +115,11 @@ The app checks the release address, size and SHA-256 digest. If GitHub limits AP
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.4.0
+## Limits in 0.5.0
 
-This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. The editor does not reflow paragraphs. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
+This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
 
-Certificate signing and the Linux release are pending. See [Feature coverage](FEATURES.md).
+The Linux release is pending. See [Feature coverage](FEATURES.md).
 
 ## Build for Windows
 

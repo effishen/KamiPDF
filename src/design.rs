@@ -371,7 +371,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
                 path(&[(11, 21), (22, 21)])
             }
         }
-        "Sign" | "Type signature" | "Fill & sign" => {
+        "Certificate" | "Verify signature" | "Sign" | "Type signature" | "Fill & sign" => {
             path(&[
                 (2, 17),
                 (6, 12),
@@ -388,7 +388,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             ]);
             path(&[(2, 21), (22, 21)])
         }
-        "Text" | "Header" | "Footer" => {
+        "Edit text" | "Text" | "Header" | "Footer" => {
             path(&[(4, 8), (4, 4), (20, 4), (20, 8)]);
             path(&[(12, 4), (12, 20)]);
             path(&[(8, 20), (16, 20)])
