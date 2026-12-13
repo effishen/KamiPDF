@@ -99,6 +99,8 @@ To remove sensitive content from one page, select **Protect & Sign → Redact pa
 
 To mask the same area on multiple pages, select **Redact range**. Enter the pages or leave the range empty for all pages. Drag a box. Check every page of the new document, especially pages with different sizes or rotations. The output converts all pages to images and removes the original text and annotations.
 
+When you open or append a protected PDF, check the file name and enter its password. If you drop several protected files, follow the prompts in order. Select **Cancel** to skip the current file. The app clears the password after each attempt. If you append protected pages, the combined tab has no password. Select **Encrypt copy** to protect the result.
+
 To set permissions in an encrypted copy, enter a PDF password and a different owner password. Select the operations to restrict. Select **Encrypt copy**. A PDF reader can ignore these restrictions. Keep the passwords private.
 
 ### Scans
@@ -131,7 +133,7 @@ The app checks the release address, size and SHA-256 digest. If GitHub limits AP
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.7.0
+## Limits in 0.7.1
 
 This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images. A bookmark can move to the top level if you remove its parent page. Bookmark styles and zoom positions can change. Duplicate fields can get new names. Check forms and links after page changes.
 

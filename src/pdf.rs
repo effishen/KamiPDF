@@ -29,11 +29,45 @@ pub fn read(path: &Path, password: &str) -> Result<Bytes> {
         put_image(&mut d, id, img, 0., 0., w, h)?;
         return encode(d);
     }
-    let d = Document::load_mem_with_options(&data, lopdf::LoadOptions::with_password(password))
-        .context(
-            "Cannot open this PDF. For a protected file, enter the password in Protect & Sign.",
-        )?;
-    ensure!(!d.is_encrypted(), "Enter the password in Protect & Sign.");
+    let d =
+        match Document::load_mem_with_options(&data, lopdf::LoadOptions::with_password(password)) {
+            Ok(doc) => doc,
+            Err(lopdf::Error::InvalidPassword) => {
+                // Some writers embed the encryption dictionary directly in the trailer.
+                // Convert that one dictionary to a reference before normal password validation.
+                let doc = Document::load_mem(&data)?;
+                let direct = doc
+                    .trailer
+                    .get(b"Encrypt")?
+                    .as_dict()
+                    .context("Check the PDF password.")?
+                    .clone();
+                ensure!(doc.max_id < 10_000_000, "Too many PDF objects.");
+                let mut update = lopdf::IncrementalDocument::create_from(data, doc);
+                let id = update.new_document.add_object(direct);
+                update.new_document.trailer.set("Encrypt", id);
+                let mut normalized = Vec::new();
+                update.save_to(&mut normalized)?;
+                let mut decoded = Document::load_mem_with_options(
+                    &normalized,
+                    lopdf::LoadOptions::with_password(password),
+                )
+                .context("Cannot open the protected PDF. Check the password.")?;
+                decoded.trailer.remove(b"Prev");
+                ensure!(
+                    decoded.encryption_state.is_some()
+                        && !decoded.trailer.has(b"Encrypt")
+                        && decoded.page_iter().next().is_some(),
+                    "Cannot read the protected pages."
+                );
+                return encode(decoded);
+            }
+            Err(error) => return Err(error).context("Cannot open this PDF."),
+        };
+    ensure!(
+        !d.trailer.has(b"Encrypt"),
+        "Enter the password in Protect & Sign."
+    );
     if d.encryption_state.is_some() {
         ensure!(
             d.page_iter().next().is_some(),

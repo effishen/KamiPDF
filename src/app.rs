@@ -397,6 +397,9 @@ pub struct App {
     fit_scale: f32,
     placement: Option<image::DynamicImage>,
     pending: Option<PathBuf>,
+    unlock: zeroize::Zeroizing<String>,
+    pending_append: Option<Bytes>,
+    waiting: std::collections::VecDeque<PathBuf>,
     quick: Option<&'static str>,
     answer_tab: Option<Bytes>,
     focus_find: bool,
@@ -473,8 +476,8 @@ impl App {
         self.image_menu = None;
         self.block_list = None;
         self.reflow = None;
-        self.password.clear();
-        self.owner.clear();
+        zeroize::Zeroize::zeroize(&mut self.password);
+        zeroize::Zeroize::zeroize(&mut self.owner);
         self.deny = [false; 4];
         self.history.clear();
         self.matches = None;
@@ -493,7 +496,11 @@ impl App {
         self.page_num.clear();
     }
     pub fn open(&mut self, path: PathBuf) {
-        let pw = std::mem::take(&mut self.password);
+        if self.pending.is_some() {
+            self.waiting.push_back(path);
+            return;
+        }
+        let pw = std::mem::take(&mut self.unlock);
         let r = pdf::read(&path, &pw).and_then(|b| {
             self.add(
                 path.file_name()
@@ -514,6 +521,28 @@ impl App {
             }
         }
         self.handle(r);
+    }
+    fn finish_unlock(&mut self, accept: bool) {
+        let Some(path) = self.pending.take() else {
+            return;
+        };
+        if !accept {
+            self.unlock = Default::default();
+            self.pending_append = None;
+            self.say("Open cancelled.");
+        } else if self.pending_append.is_some() {
+            let result = self.file("Append", path);
+            self.handle(result);
+        } else {
+            self.open(path);
+        }
+        self.unlock = Default::default();
+        while self.pending.is_none() {
+            let Some(path) = self.waiting.pop_front() else {
+                break;
+            };
+            self.open(path);
+        }
     }
     fn doc(&mut self) -> Result<&mut Tab> {
         self.docs
@@ -786,7 +815,24 @@ impl App {
             return Ok(());
         }
         if what == "Append" {
-            let other = pdf::read(&path, "")?;
+            let target = self.doc()?.bytes.clone();
+            if let Some(before) = self.pending_append.take() {
+                ensure!(
+                    Arc::ptr_eq(&before, &target),
+                    "The active PDF changed. Select Append again."
+                );
+            }
+            let pw = std::mem::take(&mut self.unlock);
+            let other = match pdf::read(&path, &pw) {
+                Ok(b) => b,
+                Err(e) => {
+                    if e.to_string().to_lowercase().contains("password") {
+                        self.pending_append = Some(target);
+                        self.pending = Some(path);
+                    }
+                    return Err(e);
+                }
+            };
             self.doc()?
                 .edit(|d, i, _| pdf::arrange(d, i, what, Some(other)))?;
             self.say("Added the pages.");
@@ -794,9 +840,9 @@ impl App {
         }
         let exported = self.office_mode(what);
         let jpeg_quality = self.quality.clamp(30, 98);
-        let pw = std::mem::take(&mut self.password);
+        let pw = zeroize::Zeroizing::new(std::mem::take(&mut self.password));
         let range = self.range.clone();
-        let owner = std::mem::take(&mut self.owner);
+        let owner = zeroize::Zeroizing::new(std::mem::take(&mut self.owner));
         let quality = self.lossy.then_some(self.quality);
         let allow = self.deny.map(|v| !v);
         let doc = self.doc()?;

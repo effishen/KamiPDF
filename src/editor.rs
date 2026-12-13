@@ -1500,10 +1500,17 @@ impl App {
         if let Some(path) = self.pending.clone() {
             Modal::new(Id::new("unlock")).show(ctx, |ui| {
                 ui.set_width(340.);
-                ui.heading("Open PDF");
-                ui.label("If the PDF has a password, enter it here.");
+                ui.heading(if self.pending_append.is_some() {
+                    "Append protected PDF"
+                } else {
+                    "Open protected PDF"
+                });
+                ui.add(
+                    Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate(),
+                );
+                ui.label("Enter the password. Save as writes an unencrypted copy.");
                 let field = ui.add(
-                    TextEdit::singleline(&mut self.password)
+                    TextEdit::singleline(&mut *self.unlock)
                         .password(true)
                         .desired_width(325.),
                 );
@@ -1517,12 +1524,10 @@ impl App {
                     if action(ui, "Open")
                         || (field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                     {
-                        self.open(path)
+                        self.finish_unlock(true)
                     }
                     if ui.button("Cancel").clicked() {
-                        self.password.clear();
-                        self.pending = None;
-                        self.say("Open cancelled.");
+                        self.finish_unlock(false);
                     }
                 });
             });
