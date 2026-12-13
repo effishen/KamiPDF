@@ -1,6 +1,6 @@
 [package]
 name = "kamipdf"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 hayro = "0.6"
 lopdf = {version="0.48",default-features=false}
-image = {version="0.25", default-features=false,features=["png","jpeg"]}
+image = {version="0.25", default-features=false,features=["png","jpeg","bmp"]}
 serde_json="1"
 sha2="0.10"
 semver="1"
@@ -30,6 +30,7 @@ eframe = {version = "0.31.1",default-features=false,features=["default_fonts","g
 [target.'cfg(windows)'.dependencies]
 eframe = {version = "0.31.1",default-features=false,features=["default_fonts","wgpu"]}
 wgpu = { version="24.0", default-features=false, features=["dx12","wgsl"] }
+windows = {version="0.58", features=["Win32_Foundation","Win32_System_Com","Win32_Devices_ImageAcquisition","Win32_Media_Speech"]}
 windows-sys = {version="0.59", features=["Win32_Foundation","Win32_Networking_WinHttp","Win32_UI_Controls_Dialogs","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Storage_FileSystem","Win32_Graphics_Gdi","Win32_Storage_Xps"]}
 [profile.release]
 strip = true

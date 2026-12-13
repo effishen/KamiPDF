@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "kamipdf"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1616,6 +1616,7 @@ dependencies = [
  "sha2 0.10.9",
  "url",
  "wgpu",
+ "windows",
  "windows-sys 0.59.0",
  "zip",
 ]

@@ -219,12 +219,21 @@ pub fn parse_release(data: &[u8]) -> Result<Option<Release>> {
         size,
     }))
 }
+pub const MANIFEST: &str =
+    "https://github.com/effishen/KamiPDF/releases/latest/download/KamiPDF-update.json";
 pub fn latest() -> Result<Option<Release>> {
-    let data = request(
-        "https://api.github.com/repositories/1495152242/releases/latest",
-        None,
-        2_000_000,
-    )?;
+    lookup(|address| request(address, None, 2_000_000))
+}
+pub fn lookup(mut get: impl FnMut(&str) -> Result<Vec<u8>>) -> Result<Option<Release>> {
+    let data =
+        get("https://api.github.com/repositories/1495152242/releases/latest").or_else(|err| {
+            let error = err.to_string();
+            if error.contains("HTTP 403.") || error.contains("HTTP 429.") {
+                get(MANIFEST).context("GitHub limited requests. Try again later.")
+            } else {
+                Err(err)
+            }
+        })?;
     parse_release(&data)
 }
 pub fn verify(r: &Release, bytes: &[u8]) -> Result<()> {

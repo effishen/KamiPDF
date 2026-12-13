@@ -148,6 +148,39 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
                 p.line_segment([xy(9., if x == 9. { 6. } else { 12. }), xy(x, y)], a);
             }
         }
+        "Read aloud" => {
+            path(&[(3, 9), (7, 9), (12, 4), (12, 20), (7, 15), (3, 15), (3, 9)]);
+            path(&[(16, 9), (17, 12), (16, 15)]);
+            path(&[(19, 5), (22, 12), (19, 19)]);
+        }
+        "From scanner" => {
+            rect(2., 12., 22., 20.);
+            path(&[(3, 9), (19, 3)]);
+            path(&[(6, 16), (16, 16)]);
+            dot(19., 16., 1.);
+        }
+        "Paragraph" => {
+            path(&[(19, 4), (8, 4), (5, 6), (5, 11), (8, 13), (12, 13)]);
+            path(&[(12, 4), (12, 21)]);
+            path(&[(17, 4), (17, 21)]);
+        }
+        "Attachments" => {
+            path(&[
+                (16, 7),
+                (9, 14),
+                (9, 16),
+                (11, 16),
+                (19, 8),
+                (19, 4),
+                (17, 2),
+                (14, 2),
+                (3, 13),
+                (3, 18),
+                (7, 22),
+                (12, 22),
+                (21, 13),
+            ]);
+        }
         "Hand" => {
             path(&[
                 (6, 13),
@@ -417,7 +450,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             path(&[(8, 8), (21, 19)]);
             path(&[(8, 16), (21, 5)])
         }
-        "Full screen" | "Capture" | "OCR" | "Fit page" | "Slide show" => {
+        "Full screen" | "Capture" | "OCR" | "OCR area" | "Fit page" | "Slide show" => {
             for (x, y, h, v) in [
                 (3, 3, 1, 1),
                 (21, 3, -1, 1),
@@ -426,7 +459,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, c: C) {
             ] {
                 path(&[(x + h * 5, y), (x, y), (x, y + v * 5)])
             }
-            if name == "OCR" {
+            if name == "OCR" || name == "OCR area" {
                 txt(p, center, Align2::CENTER_CENTER, "A", 12. * k, c)
             } else if name == "Fit page" {
                 rect(8., 6., 16., 18.)
@@ -507,4 +540,55 @@ pub fn button(ui: &mut Ui, name: &str, label: &str, active: bool, compact: bool)
     }
     res.on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(name)
+}
+
+pub fn app_icon() -> IconData {
+    let mut rgba = Vec::with_capacity(64 * 64 * 4);
+    for j in 0..64 {
+        for i in 0..64 {
+            let mut sum = [0u32; 4];
+            for b in 0..4 {
+                for a in 0..4 {
+                    let x = (i * 4 + a) as f32 * 24. / 256.;
+                    let y = (j * 4 + b) as f32 * 24. / 256.;
+                    let mut color = [0, 0, 0, 0];
+                    if x >= 1. + (y - 5.) / 5.
+                        && y >= 5. - (x - 1.) / 5.
+                        && x <= 17.
+                        && y < 24. - (x - 5.) / 5.
+                    {
+                        color = [67, 200, 210, 255];
+                    }
+                    if (5.0..22.).contains(&x) && (1.0..21.).contains(&y) && x - y <= 15. {
+                        color = if x > 16. && y < 7. {
+                            [166, 192, 254, 255]
+                        } else {
+                            [46, 91, 221, 255]
+                        };
+                        if ((8.0..10.).contains(&x) && (6.0..18.).contains(&y))
+                            || ((9.0..17.).contains(&x)
+                                && ((y - 12.).abs() - (x - 9.) * 0.8).abs() < 1.3)
+                        {
+                            color = [255; 4]
+                        }
+                    }
+                    for k in 0..4 {
+                        sum[k] += color[k]
+                    }
+                }
+            }
+            let alpha = sum[3].max(1);
+            rgba.extend_from_slice(&[
+                (sum[0] * 255 / alpha) as u8,
+                (sum[1] * 255 / alpha) as u8,
+                (sum[2] * 255 / alpha) as u8,
+                (sum[3] / 16) as u8,
+            ]);
+        }
+    }
+    IconData {
+        rgba,
+        width: 64,
+        height: 64,
+    }
 }

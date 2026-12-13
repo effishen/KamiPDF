@@ -127,3 +127,33 @@ pub fn dimensions(b: &Bytes) -> Result<Vec<[f32; 2]>> {
         })
         .collect()
 }
+
+// Coalesce adjacent glyphs so a search match has a single, even highlight.
+pub fn bands(hits: &[Area]) -> Vec<Area> {
+    let mut out: Vec<Area> = Vec::new();
+    for &r in hits {
+        if let Some(a) = out.last_mut() {
+            let h = a[3] - a[1];
+            let w = a[2] - a[0];
+            let along = (r[1] - a[1]).abs() < h * 0.3
+                && (r[3] - a[3]).abs() < h * 0.3
+                && r[0] <= a[2] + h
+                && r[2] >= a[0] - h;
+            let down = (r[0] - a[0]).abs() < w * 0.3
+                && (r[2] - a[2]).abs() < w * 0.3
+                && r[1] <= a[3] + w
+                && r[3] >= a[1] - w;
+            if along || down {
+                *a = [
+                    a[0].min(r[0]),
+                    a[1].min(r[1]),
+                    a[2].max(r[2]),
+                    a[3].max(r[3]),
+                ];
+                continue;
+            }
+        }
+        out.push(r)
+    }
+    out
+}

@@ -1006,3 +1006,165 @@ pub fn edit_image(
     d.get_dictionary_mut(page)?.set("Contents", stream);
     Ok(())
 }
+
+pub enum Target {
+    Page(usize),
+    Web(String),
+    Item(Entry),
+}
+pub fn hit(d: &Document, page: ObjectId, point: [f32; 2]) -> Result<Option<Target>> {
+    let [l, b, r, t] = bounds(d, page)?;
+    let [x, y] = point;
+    let (x, y) = match rotation(d, page) {
+        90 => (l + y * (r - l), b + x * (t - b)),
+        180 => (r - x * (r - l), b + y * (t - b)),
+        270 => (r - y * (r - l), t - x * (t - b)),
+        _ => (l + x * (r - l), t - y * (t - b)),
+    };
+    for item in annotations(d, page).into_iter().rev() {
+        let obj = d.get_dictionary(item.id)?;
+        if obj.get(b"F").and_then(Object::as_i64).unwrap_or(0) & 35 != 0 {
+            continue;
+        }
+        let Ok(bounds) = obj.get_deref(b"Rect", d).and_then(Object::as_array) else {
+            continue;
+        };
+        let [a, c, e, f] = bounds.as_slice() else {
+            continue;
+        };
+        let (a, c, e, f) = (a.as_float()?, c.as_float()?, e.as_float()?, f.as_float()?);
+        if x < a.min(e) || x > a.max(e) || y < c.min(f) || y > c.max(f) {
+            continue;
+        }
+        if item.kind == "Link" {
+            let action = obj.get_deref(b"A", d).and_then(Object::as_dict).ok();
+            if let Some(dict) = action {
+                if dict
+                    .get(b"S")
+                    .and_then(Object::as_name)
+                    .is_ok_and(|n| n == b"URI")
+                {
+                    let s = decode_text_string(dict.get(b"URI")?)?;
+                    let u = url::Url::parse(&s)?;
+                    ensure!(
+                        matches!(u.scheme(), "https" | "http")
+                            && u.username().is_empty()
+                            && u.password().is_none(),
+                        "Unsupported address."
+                    );
+                    return Ok(Some(Target::Web(u.into())));
+                }
+            }
+            if let Some(id) = obj
+                .get_deref(b"Dest", d)
+                .ok()
+                .or_else(|| action?.get_deref(b"D", d).ok())
+                .and_then(|v| v.as_array().ok()?.first()?.as_reference().ok())
+            {
+                if let Some(i) = d.page_iter().position(|p| p == id) {
+                    return Ok(Some(Target::Page(i)));
+                }
+            }
+        }
+        return Ok(Some(Target::Item(item)));
+    }
+    Ok(None)
+}
+
+pub fn move_page(doc: &mut Document, from: usize, to: usize) -> Result<usize> {
+    let mut ids = flatten(doc)?;
+    ensure!(
+        from < ids.len() && to < ids.len(),
+        "Select two valid pages."
+    );
+    let moved = ids.remove(from);
+    ids.insert(to, moved);
+    tree(doc, &ids)?;
+    Ok(to)
+}
+
+pub fn paragraph(
+    d: &mut Document,
+    page: ObjectId,
+    pts: &[[f32; 2]],
+    s: &str,
+    style: usize,
+    size: f32,
+    color: [u8; 3],
+) -> Result<()> {
+    ensure!(
+        !s.trim().is_empty()
+            && s.bytes()
+                .all(|c| (32..127).contains(&c) || matches!(c, 9 | 10 | 13)),
+        "Enter English text."
+    );
+    let [x, y, a, c] = area(d, page, pts)?;
+    let (w, h, m) = match rotation(d, page) {
+        90 => (c - y, a - x, format!("0 1 -1 0 {x} {y}")),
+        180 => (a - x, c - y, format!("-1 0 0 -1 {a} {y}")),
+        270 => (c - y, a - x, format!("0 -1 1 0 {a} {c}")),
+        _ => (a - x, c - y, format!("1 0 0 1 {x} {c}")),
+    };
+    let font = [
+        "Helvetica",
+        "Helvetica-Bold",
+        "Times-Roman",
+        "Times-Italic",
+        "Courier",
+    ][style.min(4)];
+    let name=resource(d,page,"Font",dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>font,"Encoding"=>"WinAnsiEncoding"}.into())?;
+    let [r, g, b] = color.map(|v| v as f32 / 255.);
+    let mut ops = format!(
+        "{m} cm BT /{name} {size} Tf {r:.4} {g:.4} {b:.4} rg 0 -{size} Td {} TL ",
+        size * 1.25
+    );
+    let mut lines = vec![];
+    let width = |ch: char| -> f32 {
+        size * if style == 4 {
+            0.60
+        } else {
+            match ch {
+                'i' | 'l' | ' ' | '.' | ',' | '!' | ':' | ';' | '\'' | '|' => 0.34,
+                'I' | 'f' | 'j' | 'r' | 't' | '(' | ')' => 0.45,
+                'w' | 'm' | 'M' | 'W' | '@' | '%' => 1.04,
+                'a'..='z' | '0'..='9' => 0.63,
+                _ => 0.86,
+            }
+        }
+    };
+    for para in s.lines() {
+        let mut line = String::new();
+        let mut used = 0.;
+        for word in para.split_whitespace() {
+            let len: f32 = word.chars().map(width).sum();
+            if !line.is_empty() {
+                if used + width(' ') + len > w {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0.;
+                } else {
+                    line.push(' ');
+                    used += width(' ')
+                }
+            }
+            for ch in word.chars() {
+                ensure!(width(ch) <= w, "Make the text box wider.");
+                if used + width(ch) > w {
+                    lines.push(std::mem::take(&mut line));
+                    used = 0.;
+                }
+                line.push(ch);
+                used += width(ch);
+            }
+        }
+        lines.push(line);
+    }
+    ensure!(
+        lines.len() as f32 * size * 1.25 <= h,
+        "Text does not fit. Draw a larger box or decrease the font size."
+    );
+    for line in lines {
+        let hex = line.bytes().map(|v| format!("{v:02X}")).collect::<String>();
+        ops += &format!("<{hex}> Tj T* ");
+    }
+    overlay(d, page, ops + "ET")
+}

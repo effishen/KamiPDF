@@ -17,7 +17,7 @@ pub fn read(path: &Path, password: &str) -> Result<Bytes> {
     if matches!(ext.as_str(), "docx" | "xlsx" | "pptx" | "txt") && !data.starts_with(b"%PDF") {
         return crate::convert::import(&data, &ext);
     }
-    if data.starts_with(b"\x89PNG") || data.starts_with(b"\xff\xd8") {
+    if data.starts_with(b"\x89PNG") || data.starts_with(b"\xff\xd8") || data.starts_with(b"BM") {
         let mut d = blank();
         let id = d.page_iter().next().unwrap();
         let img = image::load_from_memory(&data)?;
@@ -474,7 +474,7 @@ pub fn replace(d: &mut Document, i: usize, id: ObjectId, from: &str, to: &str) -
     );
     Ok(())
 }
-pub fn protect(mut d: Document, password: &str) -> Result<Bytes> {
+pub fn protect(mut d: Document, password: &str, owner: &str, allow: [bool; 4]) -> Result<Bytes> {
     use lopdf::{
         EncryptionState, EncryptionVersion, Permissions,
         encryption::crypt_filters::{Aes256CryptFilter, CryptFilter},
@@ -483,6 +483,25 @@ pub fn protect(mut d: Document, password: &str) -> Result<Bytes> {
         (8..=100).contains(&password.len()),
         "Use 8 to 100 bytes for the password."
     );
+    let mut permissions = Permissions::all();
+    if !allow[0] {
+        permissions.remove(Permissions::PRINTABLE | Permissions::PRINTABLE_IN_HIGH_QUALITY);
+    }
+    if !allow[1] {
+        permissions.remove(Permissions::COPYABLE);
+    }
+    if !allow[2] {
+        permissions.remove(Permissions::MODIFIABLE | Permissions::ASSEMBLABLE);
+    }
+    if !allow[3] {
+        permissions.remove(Permissions::ANNOTABLE | Permissions::FILLABLE);
+    }
+    if !owner.is_empty() || !allow.iter().all(|v| *v) {
+        ensure!(
+            (8..=100).contains(&owner.len()) && owner != password,
+            "Set a different owner password of 8 to 100 bytes."
+        );
+    }
     let key: [u8; 32] = rand::random();
     let filter: Arc<dyn CryptFilter> = Arc::new(Aes256CryptFilter);
     let state = EncryptionState::try_from(EncryptionVersion::V5 {
@@ -491,15 +510,23 @@ pub fn protect(mut d: Document, password: &str) -> Result<Bytes> {
         file_encryption_key: &key,
         stream_filter: b"StdCF".to_vec(),
         string_filter: b"StdCF".to_vec(),
-        owner_password: password,
+        owner_password: if owner.is_empty() { password } else { owner },
         user_password: password,
-        permissions: Permissions::all(),
+        permissions,
     })?;
     d.version = "2.0".into();
     d.encrypt(&state)?;
     encode(d)
 }
 pub fn ocr(b: &Bytes, p: usize, searchable: bool) -> Result<(String, Option<Bytes>)> {
+    ocr_area(b, p, searchable, None)
+}
+pub fn ocr_area(
+    b: &Bytes,
+    p: usize,
+    searchable: bool,
+    area: Option<[f32; 4]>,
+) -> Result<(String, Option<Bytes>)> {
     use ocrs::TextItem;
     use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
     let dir = std::env::current_exe()?.parent().unwrap().join("Models");
@@ -513,6 +540,23 @@ pub fn ocr(b: &Bytes, p: usize, searchable: bool) -> Result<(String, Option<Byte
         ..Default::default()
     })?;
     let img = image::DynamicImage::ImageRgba8(render(b, p, 1600.)?).into_rgb8();
+    let img = if let Some([x, y, r, t]) = area {
+        ensure!(!searchable, "Use full-page OCR for a searchable copy.");
+        let (w, h) = (img.width() as f32, img.height() as f32);
+        let (x, y, r, t) = (
+            (x * w) as u32,
+            (y * h) as u32,
+            (r * w) as u32,
+            (t * h) as u32,
+        );
+        ensure!(
+            r > x + 4 && t > y + 4 && r <= img.width() && t <= img.height(),
+            "Select a larger area."
+        );
+        image::imageops::crop_imm(&img, x, y, r - x, t - y).to_image()
+    } else {
+        img
+    };
     let input = engine.prepare_input(ImageSource::from_bytes(img.as_raw(), img.dimensions())?)?;
     let words = engine.detect_words(&input)?;
     let lines = engine.find_text_lines(&input, &words);
@@ -562,30 +606,57 @@ pub fn ocr(b: &Bytes, p: usize, searchable: bool) -> Result<(String, Option<Byte
 
 // A new image-only document contains no PDF objects from the original file.
 pub fn redact_page(bytes: &Bytes, index: usize, pts: &[[f32; 2]]) -> Result<Bytes> {
-    let mut image = render(bytes, index, 2200.)?;
-    let [x1, y1] = pts[0];
-    let [x2, y2] = *pts.last().unwrap();
-    let (w, h) = (image.width() as f32, image.height() as f32);
+    redact_document(bytes, pts, &[index], true)
+}
+pub fn redact_document(
+    bytes: &Bytes,
+    pts: &[[f32; 2]],
+    pages: &[usize],
+    extract: bool,
+) -> Result<Bytes> {
     ensure!(
-        (x2 - x1).abs() * w > 2. && (y2 - y1).abs() * h > 2.,
-        "Select a larger area."
+        pts.len() >= 2 && !pages.is_empty(),
+        "Select an area and at least one page."
     );
-    for y in (y1.min(y2) * h).floor() as u32..(y1.max(y2) * h).ceil() as u32 {
-        for x in (x1.min(x2) * w).floor() as u32..(x1.max(x2) * w).ceil() as u32 {
-            image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
-        }
-    }
-    let pdf = Pdf::new(bytes.clone()).map_err(|_| anyhow::anyhow!("Cannot read PDF."))?;
-    let (w, h) = pdf
-        .pages()
-        .iter()
-        .nth(index)
-        .context("Missing page.")?
-        .render_dimensions();
+    ensure!(
+        pts.iter().flatten().all(|v| (0.0..=1.0).contains(v)),
+        "Invalid area."
+    );
+    let dims = crate::reader::dimensions(bytes)?;
     let mut d = blank();
-    let id = d.page_iter().next().unwrap();
-    d.get_dictionary_mut(id)?
-        .set("MediaBox", vec![0.into(), 0.into(), w.into(), h.into()]);
-    put_image(&mut d, id, image.into(), 0., 0., w, h)?;
+    let mut ids = vec![];
+    for (index, [pw, ph]) in dims.into_iter().enumerate() {
+        if extract && !pages.contains(&index) {
+            continue;
+        }
+        let mut image = render(bytes, index, 2200.)?;
+        if pages.contains(&index) {
+            let [x1, y1] = pts[0];
+            let [x2, y2] = *pts.last().unwrap();
+            let (w, h) = (image.width() as f32, image.height() as f32);
+            ensure!(
+                (x2 - x1).abs() * w > 2. && (y2 - y1).abs() * h > 2.,
+                "Select a larger area."
+            );
+            for y in (y1.min(y2) * h).floor() as u32..(y1.max(y2) * h).ceil() as u32 {
+                for x in (x1.min(x2) * w).floor() as u32..(x1.max(x2) * w).ceil() as u32 {
+                    image.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+                }
+            }
+        }
+        let id=d.add_object(dictionary!{"Type"=>"Page","MediaBox"=>vec![0.into(),0.into(),pw.into(),ph.into()],"Resources"=>dictionary!{}});
+        ids.push(id);
+        put_image(&mut d, id, image.into(), 0., 0., pw, ph)?;
+        ensure!(
+            d.objects
+                .values()
+                .filter_map(|v| v.as_stream().ok())
+                .map(|s| s.content.len())
+                .sum::<usize>()
+                < 280_000_000,
+            "Image copy too large. Extract a smaller range first."
+        );
+    }
+    tree(&mut d, &ids)?;
     encode(d)
 }

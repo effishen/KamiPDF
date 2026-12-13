@@ -50,7 +50,7 @@ fn choose(ext: &str) -> Option<PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut file = [0u16; 32768];
     let filter = if ext.is_empty() {
-        "Documents\0*.pdf;*.png;*.jpg;*.jpeg;*.txt;*.docx;*.xlsx;*.pptx\0All files\0*.*\0\0"
+        "Documents\0*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.txt;*.docx;*.xlsx;*.pptx\0All files\0*.*\0\0"
             .to_owned()
     } else {
         format!("{ext}\0*.{ext}\0\0")
@@ -83,7 +83,39 @@ fn choose(_: &str) -> Option<PathBuf> {
     None
 }
 
+fn recovery_dir() -> Result<PathBuf> {
+    Ok(std::env::current_exe()?
+        .parent()
+        .context("Cannot find the program folder.")?
+        .join("Recovery"))
+}
+fn recovery_files() -> Result<Vec<PathBuf>> {
+    let dir = recovery_dir()?;
+    if !dir.try_exists()? {
+        return Ok(vec![]);
+    }
+    let mut paths = vec![];
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if e.file_type()?.is_file()
+            && name
+                .strip_prefix("Kami-")
+                .and_then(|v| v.strip_suffix(".pdf"))
+                .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            paths.push(e.path())
+        }
+    }
+    paths.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    Ok(paths)
+}
 struct Tab {
+    recovery: bool,
+    backup: Option<(PathBuf, Bytes)>,
+    saved_at: Option<std::time::Instant>,
+
     name: String,
     bytes: Bytes,
     index: usize,
@@ -108,6 +140,9 @@ impl Tab {
         Ok(Self {
             name,
             dims: reader::dimensions(&bytes)?,
+            recovery: false,
+            backup: None,
+            saved_at: None,
             bytes,
             n,
             index: 0,
@@ -124,6 +159,38 @@ impl Tab {
             marks: None,
             thumbs: Default::default(),
         })
+    }
+    fn clean_backup(&mut self) -> Result<()> {
+        if let Some((path, _)) = &self.backup {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return Err(e).context("Cannot remove the recovery copy.");
+                }
+            }
+            self.backup = None;
+        }
+        Ok(())
+    }
+    fn backup_now(&mut self) -> Result<()> {
+        if !self.recovery
+            || !self.dirty
+            || self
+                .backup
+                .as_ref()
+                .is_some_and(|(_, b)| Arc::ptr_eq(b, &self.bytes))
+        {
+            return Ok(());
+        }
+        let dir = recovery_dir()?;
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("Kami-{:032x}.pdf", rand::random::<u128>()));
+        network::write_new(&path, &self.bytes)?;
+        let old = self.backup.replace((path, self.bytes.clone()));
+        self.saved_at = Some(std::time::Instant::now());
+        if let Some((previous, _)) = old {
+            std::fs::remove_file(previous).context("Cannot remove an older recovery copy.")?;
+        }
+        Ok(())
     }
     fn update(&mut self, data: Bytes, index: usize) -> Result<()> {
         let dims = reader::dimensions(&data)?;
@@ -234,6 +301,8 @@ impl Tab {
     }
 }
 enum Job {
+    #[cfg(windows)]
+    Done(&'static str),
     Copy(Bytes, &'static str),
     Scanned(Bytes, String),
     Answer(String),
@@ -245,7 +314,12 @@ enum Job {
 #[derive(Default)]
 pub struct App {
     settings: bool,
+    #[cfg(windows)]
+    speech: Option<mpsc::Sender<()>>,
+    web_target: Option<String>,
+    page_drag: Option<usize>,
     properties: bool,
+    restores: Vec<PathBuf>,
     attachments: Option<Vec<String>>,
     attachment_index: usize,
     image_menu: Option<Vec<String>>,
@@ -290,7 +364,10 @@ pub struct App {
     find: String,
     replace: String,
     password: String,
+    owner: String,
+    deny: [bool; 4],
     font_size: f32,
+    paragraph_style: usize,
     color: [u8; 3],
     points: Vec<[f32; 2]>,
     response: String,
@@ -326,7 +403,14 @@ impl App {
         Ok(())
     }
     fn select(&mut self, i: usize) {
+        #[cfg(windows)]
+        if let Some(tx) = self.speech.take() {
+            let _ = tx.send(());
+            self.job = None;
+        }
         self.active = i;
+        self.page_drag = None;
+        self.web_target = None;
         self.home_view = false;
         self.entry_id = None;
         self.range.clear();
@@ -334,6 +418,9 @@ impl App {
         self.properties = false;
         self.attachments = None;
         self.image_menu = None;
+        self.password.clear();
+        self.owner.clear();
+        self.deny = [false; 4];
         self.history.clear();
         self.proposal = None;
         self.share_history = false;
@@ -403,7 +490,13 @@ impl App {
             v => v,
         };
         self.job = None;
+        #[cfg(windows)]
+        {
+            self.speech = None;
+        }
         match item?? {
+            #[cfg(windows)]
+            Job::Done(message) => self.say(message),
             Job::Copy(b, name) => {
                 self.add(name.into(), b)?;
                 self.doc()?.dirty = true;
@@ -492,6 +585,11 @@ impl App {
         }
         if self.docs[self.active].dirty && !force {
             self.confirm = Some("Close");
+            return;
+        }
+        let r = self.docs[self.active].clean_backup();
+        if r.is_err() {
+            self.handle(r);
             return;
         }
         self.docs.remove(self.active);
@@ -586,6 +684,8 @@ impl App {
         }
         let pw = std::mem::take(&mut self.password);
         let range = self.range.clone();
+        let owner = std::mem::take(&mut self.owner);
+        let allow = self.deny.map(|v| !v);
         let doc = self.doc()?;
         let bytes = doc.bytes.clone();
         let i = doc.index;
@@ -655,7 +755,7 @@ impl App {
                 let out = pdf::encode(d)?;
                 if out.len() < bytes.len() { out } else { bytes }
             }
-            "Encrypt copy" => pdf::protect(lopdf::Document::load_mem(&bytes)?, &pw)?,
+            "Encrypt copy" => pdf::protect(lopdf::Document::load_mem(&bytes)?, &pw, &owner, allow)?,
             _ => bail!("Unknown file command."),
         };
         network::write_new(&path, &output)?;
@@ -666,6 +766,7 @@ impl App {
                 .to_string_lossy()
                 .into();
             doc.dirty = false;
+            doc.clean_backup()?;
         }
         self.say(format!(
             "Saved {} bytes to {}",
@@ -707,6 +808,42 @@ impl App {
                     self.path.clear();
                     self.dialog = Some(cmd);
                 }
+            }
+            #[cfg(windows)]
+            "From scanner" => {
+                if let Some(path) = choose("png") {
+                    self.task(
+                        ctx,
+                        "Use the scanner dialog. The original images stay in the selected folder.",
+                        move || {
+                            let files = crate::native::acquire(&path)?;
+                            let mut files = files.into_iter();
+                            let Some(first) = files.next() else {
+                                return Ok(Job::Done("Scan cancelled."));
+                            };
+                            let mut doc = lopdf::Document::load_mem(&pdf::read(&first, "")?)?;
+                            for file in files {
+                                pdf::arrange(&mut doc, 0, "Append", Some(pdf::read(&file, "")?))?;
+                            }
+                            Ok(Job::Copy(pdf::encode(doc)?, "Scanned.pdf"))
+                        },
+                    )?;
+                }
+            }
+            #[cfg(windows)]
+            "Read aloud" => {
+                let d = self.doc()?;
+                let text = pdf::text(&d.bytes, Some(d.index))?;
+                let (tx, rx) = mpsc::channel();
+                self.task(
+                    ctx,
+                    "Reading this page. Select Cancel task to stop.",
+                    move || {
+                        crate::native::speak(&text, rx)?;
+                        Ok(Job::Done("Finished reading."))
+                    },
+                )?;
+                self.speech = Some(tx);
             }
             "New" => self.add("Untitled.pdf".into(), pdf::encode(pdf::blank())?)?,
             "Close" => self.close(false),
@@ -1048,11 +1185,33 @@ impl App {
                 self.doc()?.dirty = true;
             }
             "Dark mode" => self.dark = !self.dark,
+            "First" => {
+                self.doc()?.index = 0;
+                self.page_num.clear();
+            }
+            "Last" => {
+                let doc = self.doc()?;
+                doc.index = doc.n - 1;
+                self.page_num.clear();
+            }
+            "Previous tab" | "Next tab" => {
+                if !self.docs.is_empty() {
+                    let n = self.docs.len();
+                    self.select((self.active + if cmd == "Next tab" { 1 } else { n - 1 }) % n);
+                }
+            }
             "Fit width" => self.zoom = -1.,
             "Fit page" => self.zoom = 0.,
             "Zoom in" => self.zoom = (self.fit_scale.max(0.1) + 0.15).min(4.),
             "Zoom out" => self.zoom = (self.fit_scale.max(0.1) - 0.15).max(0.1),
             "Cancel task" => {
+                #[cfg(windows)]
+                if let Some(tx) = self.speech.take() {
+                    let _ = tx.send(());
+                    self.job = None;
+                    self.say("Reading stopped.");
+                    return Ok(());
+                }
                 self.job = None;
                 self.say("The result will be ignored. A request already sent can still finish.");
             }
@@ -1113,6 +1272,7 @@ impl App {
     pub fn show(&mut self, ctx: &eg::Context) {
         if !self.started {
             self.started = true;
+            self.restores = recovery_files().unwrap_or_default();
             self.font_size = 18.;
             self.color = [30, 70, 162];
             self.endpoint = "http://127.0.0.1:8000/v1".into();
@@ -1136,6 +1296,7 @@ impl App {
             && self.dialog.is_none()
             && !self.settings
             && self.image_menu.is_none()
+            && self.web_target.is_none()
             && self.proposal.is_none()
             && self.attachments.is_none()
             && !self.properties
@@ -1151,6 +1312,21 @@ impl App {
                 self.open(p);
             }
             if !ctx.wants_keyboard_input() {
+                if !self.docs.is_empty() {
+                    if ctx
+                        .input_mut(|i| i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::Tab))
+                    {
+                        self.run(ctx, "Previous tab")
+                    } else if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::Tab)) {
+                        self.run(ctx, "Next tab")
+                    }
+                    if ctx.input(|i| i.key_pressed(Key::Home)) {
+                        self.run(ctx, "First")
+                    }
+                    if ctx.input(|i| i.key_pressed(Key::End)) {
+                        self.run(ctx, "Last")
+                    }
+                }
                 for (k, cmd) in [
                     (Key::O, "Open"),
                     (Key::N, "New"),
@@ -1203,6 +1379,27 @@ impl App {
             let r = d.receive_images(ctx);
             self.handle(r);
         }
+        for d in &mut self.docs {
+            if !d.recovery || !d.dirty {
+                continue;
+            }
+            let elapsed = d
+                .saved_at
+                .map(|t| t.elapsed())
+                .unwrap_or(Duration::from_secs(30));
+            if elapsed >= Duration::from_secs(30) {
+                if let Err(e) = d.backup_now() {
+                    d.recovery = false;
+                    self.status = format!("Recovery stopped. {e:#}");
+                    self.error = true;
+                }
+                d.saved_at = Some(std::time::Instant::now());
+            }
+            ctx.request_repaint_after(
+                Duration::from_secs(30)
+                    .saturating_sub(d.saved_at.map(|v| v.elapsed()).unwrap_or_default()),
+            );
+        }
         self.layout(ctx);
         if let Some(cmd) = self.dialog {
             Modal::new(Id::new("path")).show(ctx, |ui| {
@@ -1233,6 +1430,10 @@ impl App {
                 if ui.button("Discard changes").clicked() {
                     self.confirm = None;
                     if reason == "Exit" {
+                        if let Err(e) = self.docs.iter_mut().try_for_each(Tab::clean_backup) {
+                            self.handle(Err(e));
+                            return;
+                        }
                         self.docs.clear();
                         ctx.send_viewport_cmd(ViewportCommand::Close);
                     } else {

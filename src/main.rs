@@ -2,6 +2,8 @@
 mod app;
 mod convert;
 mod design;
+#[cfg(windows)]
+mod native;
 mod network;
 mod pdf;
 #[cfg(windows)]
@@ -41,6 +43,7 @@ fn run() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(design::app_icon())
             .with_inner_size([1220., 830.])
             .with_min_inner_size([800., 540.])
             .with_drag_and_drop(true),

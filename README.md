@@ -29,6 +29,13 @@ You can also drop a document onto the executable. Use Windows with DirectX 12 su
 
 Select the KamiPDF name to return to the start page. Recent files stay in memory for this session. Use Settings to change the theme or save the server and model.
 
+### Edit and read
+
+- To add a paragraph, select **Edit → Paragraph**. Enter the text, select a font and drag a box. If the text does not fit, draw a larger box. This tool wraps new text only.
+- Drag a thumbnail onto another thumbnail to move a page. To fill a field, select **Select** and click the field. Check the value in the left panel. Select **Apply**.
+- Select **Home → Read aloud** to read the current page with Windows speech. Select **Cancel task** to stop.
+- To keep a recovery file for one tab, open **Settings** and select **Keep a recovery copy for this tab**. KamiPDF writes an unencrypted PDF to the **Recovery** folder beside the program. It checks for changes every 30 seconds. A normal Save as or discard removes the active recovery copy. After a crash, open the copy on the start page, save it under a new name, then remove the old recovery file. Keep recovery off for confidential files.
+
 ### Pages and printing
 
 Use page numbers such as `1, 3-5` or enter `all`. An empty range uses the current page for Extract, Turn left, Turn right, Delete range, Header, Footer, Watermark and Clear layers. Other range tools use all pages. Split adds a page number to the file name. Cropping leaves the hidden content in the PDF.
@@ -42,15 +49,21 @@ Print sends page images to the Windows print dialog. For a new sheet layout, sel
 - Open a TXT, DOCX, XLSX or PPTX file to import standard English text. Check the result for missing content. Images, formatting and formulas do not transfer. A slide with only images has no text to import.
 - Word exports editable paragraphs. Excel puts page numbers and text lines into two columns. Slides exports page images. These tools do not recreate Office layout or tables.
 - For multiple files, open the files in tabs. Select Convert. Choose the format beside All tabs. Select Batch ZIP. The range applies to each tab. Compress uses each complete document.
-- To add a link, select Edit, then Link. Enter a page number or an HTTPS URL. Drag a rectangle on the page. Check the link in another reader.
+- To add a link, select Edit, then Link. Enter a page number or an HTTPS URL. Drag a rectangle on the page. Select **Select** and click the link. Review any web address before you open it.
 
 Removing an image, attachment or annotation can leave its data in the PDF. Do not use these tools to remove confidential data.
 
 To remove sensitive content from one page, select **Protect & Sign → Redact page**. Drag over the area. KamiPDF makes a new image-only PDF with one page. Check the black area and the page contents. Save the new tab. The original file still contains the information. Repeat on the new tab for other areas.
 
+To mask the same area on multiple pages, select **Redact range**. Enter the pages or leave the range empty for all pages. Drag a box. Check every page of the new document, especially pages with different sizes or rotations. The output converts all pages to images and removes the original text and annotations.
+
+To set permissions in an encrypted copy, enter a PDF password and a different owner password. Select the operations to restrict. Select **Encrypt copy**. A PDF reader can ignore these restrictions. Keep the passwords private.
+
 ### Scans
 
-Select **Convert → OCR** to read the current page offline. Select **OCR copy** for a searchable page or **OCR range** for several pages in a new copy. Use this on scans without a text layer. Check the words and their positions. The supplied models work best with printed English.
+Select **Create PDF → From scanner** on the start page or **Convert → From scanner** in a document. Select a new file name for the source images. Use the Windows scan dialog. Select PNG, JPEG or BMP if the driver offers a choice. Windows keeps the source images in the selected folder. Save the PDF tab separately. Test your scanner with a sample page first.
+
+Select **Home → OCR area** and drag over the words you want. Select **Convert → OCR** to read the current page offline. Select **OCR copy** for a searchable page or **OCR range** for several pages in a new copy. Use this on scans without a text layer. Check the words and their positions. The supplied models work best with printed English.
 
 ### AI and privacy
 
@@ -66,17 +79,17 @@ For an OpenAI-compatible server, enter a base URL such as `http://127.0.0.1:8000
 2. Select **Check for updates**. This contacts GitHub. It sends no PDF data.
 3. If a newer stable version is available, select **Install**. Wait for KamiPDF to restart.
 
-The app checks the release address, size and SHA-256 digest. It trusts the GitHub repository and HTTPS. There is no independent publisher signature. The update changes only KamiPDF.exe. It uses KamiPDF.next.exe and KamiPDF.previous.exe in the same folder during replacement. If the launch fails, it tries to restore the previous version. If a file remains after an interruption, close all instances and keep a backup before you restore the previous file or extract a new ZIP. Get the complete ZIP for changes to models or documentation.
+The app checks the release address, size and SHA-256 digest. If GitHub limits API requests, it reads KamiPDF-update.json from the latest release. It trusts the GitHub repository and HTTPS. There is no independent publisher signature. The update changes only KamiPDF.exe. It uses KamiPDF.next.exe and KamiPDF.previous.exe in the same folder during replacement. If the launch fails, it tries to restore the previous version. If a file remains after an interruption, close all instances and keep a backup before you restore the previous file or extract a new ZIP. Get the complete ZIP for changes to models or documentation.
 
 ### Keys
 
-Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
+Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.2.0
+## Limits in 0.3.0
 
 This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. The editor does not reflow paragraphs. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images.
 
-Certificate signing, direct scanner control and the Linux release are pending. See [Feature coverage](FEATURES.md).
+Certificate signing and the Linux release are pending. See [Feature coverage](FEATURES.md).
 
 ## Build for Windows
 

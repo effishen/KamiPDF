@@ -1,13 +1,15 @@
-# KamiPDF v0.2.0
+# KamiPDF v0.3.0
 
-This Windows x64 preview adds a new start page, a tabbed toolbar and a page panel. Page images load in the background.
+This portable Windows x64 preview adds more editing, recovery and accessibility tools.
 
-- Read two pages at a time, scroll continuously, present slides, search for text or copy a selected area.
-- Edit bookmarks, properties, images, notes, links and simple form fields. Add an image signature offline.
-- Extract, split or rotate page ranges. Prepare booklet, poster and multiple-page print layouts.
-- Export text to Word, Excel, RTF, XML or HTML. Export page images to PowerPoint. Export all tabs to a ZIP file.
-- Run English OCR on selected pages. Send selected text pages to an OpenAI-compatible endpoint. Check an AI page suggestion before you apply it.
+- Drag thumbnails to move pages. Click fields to fill them. Click a link to go to a page or review a web address.
+- Draw a paragraph box to wrap new English text. Choose one of five fonts.
+- Use OCR on an area. Use Redact range to mask the same area on selected pages in a new image-only document.
+- Set a separate owner password and PDF permissions. Readers can ignore permission flags.
+- Turn on recovery for a tab in Settings. Recovery files are unencrypted. Leave recovery off for confidential documents.
+- Use Read aloud or From scanner with Windows services. Device support depends on installed voices, audio output and scanner drivers.
+- The updater can read KamiPDF-update.json from the latest GitHub release if GitHub limits API requests. Both update paths check the file size and SHA-256 digest.
 
-For a first run, extract KamiPDF-Windows-x64.zip. Open KamiPDF.exe. Keep Models beside it. For an existing installation, close the documents and select Check for updates, then Install. The updater replaces only the executable.
+For a first run, extract KamiPDF-Windows-x64.zip and start KamiPDF.exe. Keep the Models folder for OCR. For an update, close your documents and select Check for updates, then Install. If an older version cannot check for updates, extract the new ZIP into a separate folder.
 
-Use copies of important files. Save as writes an unencrypted PDF. Encrypt copy sets a password. Signatures are visual marks. Office text conversion does not preserve page layout. Complex forms, paragraph reflow, scanner control and certificate signing still need work. See FEATURES.md for other limits.
+Use copies for testing. Save as writes an unencrypted file. Signatures are visual marks. Office conversion has layout limits. See FEATURES.md for other limits.

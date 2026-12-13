@@ -268,6 +268,7 @@ impl App {
                                 ("Excel", "Excel to PDF", "XLSX cell text", TEAL, 0, ""),
                                 ("PowerPoint", "Slides to PDF", "PPTX text", ORANGE, 0, ""),
                                 ("Text file", "Text to PDF", "English text", VIOLET, 0, ""),
+                                #[cfg(windows)]("From scanner","From scanner","Save scans first",TEAL,0,"From scanner"),
                             ],
                             3 => &[
                                 ("Merge", "Merge files", "Append pages", BLUE, 3, "Append"),
@@ -338,6 +339,7 @@ impl App {
                             ui.spacing_mut().item_spacing.x = 12.;
                             for &(ic, name, hint, color, section, cmd) in row {
                                 if card(ui, w, ic, name, hint, color) {
+                                    if cmd=="From scanner"{self.run(ctx,cmd);continue}
                                     if cmd == "New" {
                                         self.run(ctx, "New");
                                         continue;
@@ -354,6 +356,17 @@ impl App {
                             }
                         });
                         ui.add_space(6.);
+                    }
+                    if !self.restores.is_empty(){
+                        ui.add_space(8.);ui.heading("Recovery copies");
+                        ui.weak("Open a copy and save it under a new name. The file remains in Recovery until you remove it.");
+                        for path in self.restores.clone(){
+                            ui.horizontal(|ui|{
+                                let name=path.file_name().unwrap_or_default().to_string_lossy();
+                                if ui.link(&*name).clicked(){self.open(path.clone());}
+                                if let Ok(info)=path.metadata(){ui.weak(format!("{} KB",info.len().div_ceil(1024)));}
+                            });
+                        }
                     }
                     ui.add_space(19.);
                     ui.horizontal(|ui| {
@@ -543,12 +556,12 @@ impl App {
             });
             ui.add_space(-4.);ui.separator();ui.add_space(-4.);
             let names:&[&'static str]=match self.section{
-                0=>&["Select","Hand","|","Fit page","Fit width","Two pages","Continuous","Auto scroll","Slide show","|","Capture","OCR","Page text","Find","Properties","Attachments","Full screen"],
-                1=>&["Select","Text","Image","Edit images","Link","|","Find next","Replace on page","|","Header","Footer","Watermark","Remove layers"],
+                0=>&["Select","Hand","|","Fit page","Fit width","Two pages","Continuous","Auto scroll","Slide show","|","Capture","OCR","OCR area","Page text",#[cfg(windows)]"Read aloud","Find","Properties","Attachments","Full screen"],
+                1=>&["Select","Text","Paragraph","Image","Edit images","Link","|","Find next","Replace on page","|","Header","Footer","Watermark","Remove layers"],
                 2=>&["Select","Highlight","Underline","Strikeout","|","Pen","Line","Arrow","Box","Ellipse","|","Note","Stamp","Comments","Page numbers"],
                 3=>&["Rotate left","Rotate right","Earlier","Later","Duplicate","Insert blank","Crop","Delete","|","Append","Merge all","Split","Extract"],
-                4=>&["Word","Excel","PowerPoint","|","Text file","RTF","HTML","XML","PNG","JPEG","|","Compress","Flatten","Clean scan","OCR","Searchable copy","OCR range"],
-                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","|","Redact page"],
+                4=>&["Word","Excel","PowerPoint","|","Text file","RTF","HTML","XML","PNG","JPEG","|","Compress","Flatten","Clean scan",#[cfg(windows)]"From scanner","OCR","Searchable copy","OCR range"],
+                5=>&["Open","Encrypt copy","|","Type signature","Sign","Image sign","|","Redact page","Redact range"],
                 6=>&[],
                 _=>&["Select","Forms","Text field","Check box","Text","Sign","Type signature","Image sign","Flatten"],
             };
@@ -556,7 +569,7 @@ impl App {
                 ui.horizontal_wrapped(|ui|{
                     ui.spacing_mut().item_spacing=vec2(2.,2.);
                     for &cmd in names{
-                        if cmd=="|"{ui.add(Separator::default().vertical().spacing(12.));continue}
+                        if cmd=="|"{ui.add(Separator::default().vertical().spacing(10.));continue}
                         let selected=match cmd{"Select"=>self.tool.is_empty(),"Continuous"=>self.continuous,"Two pages"=>self.double,"Auto scroll"=>self.auto>0.,"Fit page"=>self.zoom==0.,"Fit width"=>self.zoom<0.,_=>self.tool==cmd};
                         let title=match cmd{"Replace on page"=>"Replace","Searchable copy"=>"OCR copy","Page numbers"=>"Numbers","PowerPoint"=>"Slides","Remove layers"=>"Clear layers",_=>cmd};
                         if button(ui,cmd,title,selected,false).clicked(){self.run(ctx,cmd)}
@@ -613,11 +626,19 @@ impl App {
                     }
                     if self.section==5{
                         ui.add(TextEdit::singleline(&mut self.password).desired_width(155.).password(true).hint_text("PDF password"));
-                        ui.weak("Signatures are visual marks. Redact page creates one image-only page.");
+                        ui.add(TextEdit::singleline(&mut self.owner).desired_width(144.).password(true).hint_text("Owner password"));
+                        ui.label("Restrict");
+                        for (flag,label) in self.deny.iter_mut().zip(["Print","Copy","Edit","Forms"]){ui.checkbox(flag,label);}
+                        if self.tool=="Redact range"{self.range_box(ui,"All pages");ui.weak("Drag to mask this area on each selected page. All pages become images.");}
+                        else{ui.weak("Permissions depend on the reader. Signatures are visual marks.");}
                     }
                     if self.section==1||matches!(self.tool,"Text"|"Note"|"Type signature"|"Stamp"|"Text field"|"Check box"){
                         let hint=match self.tool{"Note"=>"Comment","Link"=>"URL or page number","Check box"|"Text field"=>"Unique field name",_=>"Text or {page} of {total}"};
-                        ui.add(TextEdit::singleline(&mut self.label).desired_width(200.).hint_text(hint));
+                        if self.tool=="Paragraph"{
+                            ui.add(TextEdit::multiline(&mut self.label).desired_rows(2).desired_width(230.).hint_text("Enter a paragraph and drag a text box."));
+                            let fonts=["Helvetica","Helvetica Bold","Times","Times Italic","Courier"];
+                            ComboBox::from_id_salt("paragraph font").selected_text(fonts[self.paragraph_style]).show_ui(ui,|ui|{for (i,v) in fonts.iter().enumerate(){ui.selectable_value(&mut self.paragraph_style,i,*v);}});
+                        }else{ui.add(TextEdit::singleline(&mut self.label).desired_width(200.).hint_text(hint));}
                         ui.add(DragValue::new(&mut self.font_size).range(6.0..=144.0).suffix(" pt"));
                     }
                     if matches!(self.section,1|2|5|7){ui.color_edit_button_srgb(&mut self.color);}
@@ -673,6 +694,7 @@ impl App {
                     ui.separator();
                     if !wide {
                         let d = &mut self.docs[self.active];
+                        let mut drop_at = None;
                         let w = ui.available_width() - 14.;
                         ScrollArea::vertical()
                             .id_salt(("thumbs", self.active))
@@ -681,8 +703,28 @@ impl App {
                                     d.thumbs.retain(|i, _| rows.contains(i));
                                 }
                                 for i in rows {
-                                    let (r, res) =
-                                        ui.allocate_exact_size(vec2(w, 164.), Sense::click());
+                                    let (r, res) = ui.allocate_exact_size(
+                                        vec2(w, 164.),
+                                        Sense::click_and_drag(),
+                                    );
+                                    if res.drag_started() {
+                                        self.page_drag = Some(i);
+                                    }
+                                    if let Some(from) = self.page_drag {
+                                        if ctx.pointer_hover_pos().is_some_and(|p| {
+                                            r.contains(p) && ui.clip_rect().contains(p)
+                                        }) && from != i
+                                        {
+                                            let y = if i < from { r.top() } else { r.bottom() };
+                                            ui.painter().line_segment(
+                                                [pos2(r.left(), y), pos2(r.right(), y)],
+                                                Stroke::new(3., primary(ui)),
+                                            );
+                                            if ctx.input(|v| v.pointer.any_released()) {
+                                                drop_at = Some((from, i));
+                                            }
+                                        }
+                                    }
                                     let p = ui.painter();
                                     if !d.thumbs.contains_key(&i) {
                                         d.request_image(ctx, i, true, 170.);
@@ -731,6 +773,13 @@ impl App {
                                     }
                                 }
                             });
+                        if ctx.input(|v| !v.pointer.primary_down()) {
+                            self.page_drag = None;
+                        }
+                        if let Some((from, to)) = drop_at {
+                            let result = d.edit(|doc, _, _| tools::move_page(doc, from, to));
+                            self.handle(result);
+                        }
                     } else {
                         let r = self.details(ui);
                         self.handle(r);
@@ -1003,6 +1052,12 @@ impl App {
             Modal::new(Id::new("options")).show(ctx,|ui|{
             ui.set_width(390.);ui.heading("Settings");ui.add_space(8.);
             ui.checkbox(&mut self.dark,"Dark mode");
+            if let Some(d)=self.docs.get_mut(self.active){
+                if ui.checkbox(&mut d.recovery,"Keep a recovery copy for this tab").changed()&&!d.recovery{
+                    if let Err(e)=d.clean_backup(){self.error=true;self.status=e.to_string();}
+                }
+                ui.label("This saves an unencrypted PDF in Recovery after a change and at 30-second intervals. Do not use it for confidential files.");
+            }
             ui.label("OpenAI-compatible server");
             ui.add(TextEdit::singleline(&mut self.endpoint).desired_width(380.));
             ui.add(TextEdit::singleline(&mut self.model).hint_text("Model ID").desired_width(380.));
@@ -1012,6 +1067,27 @@ impl App {
             ui.label(&self.status);ui.separator();
             ui.horizontal(|ui|{if action(ui,"Save settings"){let r=self.preferences(true);self.handle(r);if !self.error{self.settings=false}}if ui.button("Close").clicked(){self.settings=false;}});
         });
+        }
+        if let Some(url) = self.web_target.clone() {
+            Modal::new(Id::new("visit")).show(ctx, |ui| {
+                ui.set_width(420.);
+                ui.heading("External link");
+                ui.label("Check the address before you open it in a browser.");
+                ui.add(Label::new(&url).wrap().selectable(true));
+                ui.horizontal(|ui| {
+                    if action(ui, "Copy URL") {
+                        ctx.copy_text(url.clone());
+                        self.web_target = None;
+                    }
+                    if ui.button("Open in browser").clicked() {
+                        ctx.open_url(OpenUrl::new_tab(url.clone()));
+                        self.web_target = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.web_target = None;
+                    }
+                });
+            });
         }
         if let Some((cmd, index, data)) = self.proposal.clone() {
             Modal::new(Id::new("review action")).show(ctx, |ui| {
@@ -1303,11 +1379,15 @@ impl App {
                     }
                     let screen = |pt: [f32; 2]| rect.min + vec2(pt[0], pt[1]) * size;
                     if i == d.index {
-                        for &[a, b, c, e] in &d.hits {
+                        for [a, b, c, e] in reader::bands(&d.hits) {
                             p.rect_filled(
                                 Rect::from_two_pos(screen([a, b]), screen([c, e])),
                                 0,
-                                C::from_rgba_unmultiplied(245, 185, 40, 90),
+                                if d.search.is_some() {
+                                    C::from_rgba_unmultiplied(245, 185, 40, 90)
+                                } else {
+                                    C::from_rgba_unmultiplied(42, 109, 251, 65)
+                                },
                             );
                         }
                     }
@@ -1338,6 +1418,34 @@ impl App {
                     if self.presentation && r.clicked() {
                         d.index = (d.index + 1).min(d.n - 1);
                         continue;
+                    }
+                    if r.clicked() && self.tool.is_empty() {
+                        if let Some(pos) = r.interact_pointer_pos() {
+                            let file = lopdf::Document::load_mem(&d.bytes)?;
+                            let id = file.page_iter().nth(i).context("Missing page.")?;
+                            match tools::hit(&file, id, relative(pos))? {
+                                Some(tools::Target::Page(p)) => {
+                                    d.index = p;
+                                    d.scroll_page = None;
+                                    self.page_num.clear();
+                                }
+                                Some(tools::Target::Web(s)) => self.web_target = Some(s),
+                                Some(tools::Target::Item(item)) => {
+                                    self.sidebar = if matches!(
+                                        item.kind.as_str(),
+                                        "Button" | "Widget" | "Choice" | "Text field" | "Signature"
+                                    ) {
+                                        3
+                                    } else {
+                                        2
+                                    };
+                                    self.entry_id = Some(item.id);
+                                    self.entry_value = item.value;
+                                    d.records = Some((i, tools::annotations(&file, id)));
+                                }
+                                None => {}
+                            }
+                        }
                     }
                     if matches!(self.tool, "Text" | "Stamp" | "Type signature") {
                         if let Some(pos) = r.hover_pos() {
@@ -1382,7 +1490,7 @@ impl App {
                                             stroke,
                                         ));
                                     }
-                                    "" | "Highlight" | "Redact page" => {
+                                    "" | "Highlight" | "Redact page" | "Redact range" => {
                                         p.rect_filled(
                                             area,
                                             0,
@@ -1390,7 +1498,7 @@ impl App {
                                                 "Highlight" => {
                                                     C::from_rgba_unmultiplied(255, 221, 15, 130)
                                                 }
-                                                "Redact page" => C::BLACK,
+                                                "Redact page" | "Redact range" => C::BLACK,
                                                 _ => C::from_rgba_unmultiplied(40, 100, 240, 65),
                                             },
                                         );
@@ -1470,6 +1578,30 @@ impl App {
                     ));
                     self.say("Copied the selected image.");
                 }
+                "OCR area" => {
+                    let b = d.bytes.clone();
+                    self.task(&ctx, "Reading the selected area…", move || {
+                        Ok(Job::Answer(pdf::ocr_area(&b, index, false, Some(area))?.0))
+                    })?;
+                }
+                "Redact range" => {
+                    let b = d.bytes.clone();
+                    let pages = tools::range(
+                        if self.range.trim().is_empty() {
+                            "all"
+                        } else {
+                            &self.range
+                        },
+                        d.n,
+                        index,
+                    )?;
+                    self.task(&ctx, "Creating an image-only document…", move || {
+                        Ok(Job::Copy(
+                            pdf::redact_document(&b, &pts, &pages, false)?,
+                            "Redacted copy.pdf",
+                        ))
+                    })?;
+                }
                 "Redact page" => {
                     let out = pdf::redact_page(&d.bytes, index, &pts)?;
                     self.add("Redacted page.pdf".into(), out)?;
@@ -1479,6 +1611,15 @@ impl App {
                 tool => {
                     d.edit(|doc, i, id| {
                         match tool {
+                            "Paragraph" => tools::paragraph(
+                                doc,
+                                id,
+                                &pts,
+                                &self.label,
+                                self.paragraph_style,
+                                self.font_size,
+                                self.color,
+                            )?,
                             "Move image" => {
                                 tools::edit_image(doc, id, self.image_index, tool, None, &pts)?;
                             }
