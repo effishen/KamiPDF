@@ -1,0 +1,87 @@
+name: Windows portable build
+on:
+  push:
+    branches: [main]
+    paths: [RELEASE.md]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and package the portable app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          function Write-KamiLog([string]$Message) {
+            Write-Output "[$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())] $Message"
+          }
+          Write-KamiLog "Build $PWD\Cargo.toml for Windows x64"
+          rustup toolchain install 1.96.0 --profile minimal
+          if ($LASTEXITCODE) { throw 'Cannot install Rust' }
+          cargo +1.96.0 build --locked --release --color never
+          if ($LASTEXITCODE) { throw 'Cannot build KamiPDF' }
+          $folder = "$PWD\KamiPDF"
+          Write-KamiLog "Create $folder\Models"
+          New-Item -ItemType Directory -Path "$folder\Models" | Out-Null
+          foreach ($item in @('target\release\KamiPDF.exe','LICENSE','README.md','FEATURES.md','RELEASE.md','THIRD-PARTY.txt')) {
+            Write-KamiLog "Copy $PWD\$item to $folder"
+            Copy-Item -LiteralPath "$PWD\$item" -Destination $folder
+          }
+          $hashes = @{
+            'text-detection.onnx' = 'a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe'
+            'text-recognition.onnx' = '86c145c2edb96c8caed5b1ebb8f44d706408922211451c309c625157dd6061c5'
+          }
+          foreach ($file in $hashes.Keys) {
+            $dest = "$folder\Models\$file"
+            $url = "https://ocrs-models.s3-accelerate.amazonaws.com/$file"
+            Write-KamiLog "Download $url to $dest"
+            Invoke-WebRequest -Uri $url -OutFile $dest -MaximumRetryCount 2
+            Write-KamiLog "Verify SHA-256 of $dest"
+            if ((Get-FileHash -LiteralPath $dest).Hash -ne $hashes[$file]) { throw "Wrong digest for $dest" }
+          }
+          Write-KamiLog "Package $folder in $PWD\KamiPDF-Windows-x64.zip"
+          Compress-Archive -LiteralPath $folder -DestinationPath "$PWD\KamiPDF-Windows-x64.zip"
+          Write-KamiLog "Verify the file list in $PWD\KamiPDF-Windows-x64.zip"
+          $zip = [IO.Compression.ZipFile]::OpenRead("$PWD\KamiPDF-Windows-x64.zip")
+          try {
+            if (@($zip.Entries | Where-Object { $_.Name }).Count -ne 8 -or ($zip.Entries.Name -notcontains "KamiPDF.exe")) { throw "Check ZIP contents" }
+          } finally { $zip.Dispose() }
+          Write-KamiLog "Verified $PWD\KamiPDF-Windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KamiPDF-Windows
+          path: |
+            KamiPDF-Windows-x64.zip
+            target/release/KamiPDF.exe
+            RELEASE.md
+            Cargo.toml
+          if-no-files-found: error
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'effishen/KamiPDF' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KamiPDF-Windows
+      - name: Publish this version once
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          echo "[$(date +%s)] Read version from $PWD/Cargo.toml and $PWD/RELEASE.md"
+          version=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          grep -Fxq "# KamiPDF v$version" RELEASE.md
+          echo "[$(date +%s)] Publish $PWD/KamiPDF-Windows-x64.zip and $PWD/target/release/KamiPDF.exe for $GITHUB_SHA"
+          gh release create "v$version" KamiPDF-Windows-x64.zip target/release/KamiPDF.exe --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "KamiPDF v$version" --notes-file RELEASE.md
+          echo "[$(date +%s)] Read release v$version from $GITHUB_REPOSITORY"
+          gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json tagName,assets,url

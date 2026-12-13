@@ -1,0 +1,7 @@
+/target/
+/Data/
+/Recovery/
+/Logs/
+/Models/*.onnx
+*.exe
+*.zip
