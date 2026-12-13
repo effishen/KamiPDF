@@ -1,8 +1,8 @@
 use crate::pdf::{self, Bytes};
-use anyhow::{Context, Result, bail, ensure};
-use lopdf::{Object, Stream, dictionary};
-use std::io::{Cursor, Read, Write};
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use anyhow::{Result, bail, ensure};
+use lopdf::Object;
+use std::io::{Cursor, Write};
+use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn escape(s: &str) -> String {
     s.chars()
@@ -196,128 +196,12 @@ pub fn export(b: &Bytes, cmd: &str, pages: &[usize]) -> Result<Vec<u8>> {
     add(&mut z, "[Content_Types].xml", types + "</Types>")?;
     Ok(z.finish()?.into_inner())
 }
-fn xml(z: &mut ZipArchive<Cursor<&[u8]>>, name: &str, remaining: &mut usize) -> Result<String> {
-    let mut s = String::new();
-    z.by_name(name)?
-        .take(*remaining as u64 + 1)
-        .read_to_string(&mut s)?;
-    *remaining = remaining
-        .checked_sub(s.len())
-        .context("Office document too large.")?;
-    Ok(s)
-}
 pub fn import(data: &[u8], ext: &str) -> Result<Bytes> {
     if ext == "pptx" {
-        return crate::slides::import(data);
-    }
-    let mut text = String::new();
-    if ext == "txt" {
-        text = std::str::from_utf8(data)?.to_owned()
+        crate::slides::import(data)
     } else {
-        let mut z = ZipArchive::new(Cursor::new(data))?;
-        let mut remaining = 24_000_000;
-        let mut shared = vec![];
-        if ext == "xlsx" && z.file_names().any(|n| n == "xl/sharedStrings.xml") {
-            let s = xml(&mut z, "xl/sharedStrings.xml", &mut remaining)?;
-            let tree = roxmltree::Document::parse(&s)?;
-            for node in tree.descendants().filter(|n| n.tag_name().name() == "si") {
-                shared.push(
-                    node.descendants()
-                        .filter(|n| n.is_text())
-                        .filter_map(|n| n.text())
-                        .collect::<String>(),
-                );
-            }
-        }
-        let mut names = z
-            .file_names()
-            .filter(|n| match ext {
-                "docx" => *n == "word/document.xml",
-                "xlsx" => n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"),
-                _ => n.starts_with("ppt/slides/slide") && n.ends_with(".xml"),
-            })
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        names.sort_by_key(|n| {
-            n.chars()
-                .filter(char::is_ascii_digit)
-                .collect::<String>()
-                .parse::<usize>()
-                .unwrap_or(0)
-        });
-        for name in names {
-            let s = xml(&mut z, &name, &mut remaining)?;
-            let tree = roxmltree::Document::parse(&s)?;
-            if !text.is_empty() {
-                text.push('\x0c')
-            }
-            for n in tree.descendants().filter(|n| n.is_element()) {
-                ensure!(text.len() < 2_000_000, "Too much text to import.");
-                match n.tag_name().name() {
-                    "p" | "row" => text.push('\n'),
-                    "tab" | "c" => text.push_str("   "),
-                    "br" => text.push(if n.attributes().any(|v| v.value() == "page") {
-                        '\x0c'
-                    } else {
-                        '\n'
-                    }),
-                    "t" | "v" => {
-                        if let Some(v) = n.text() {
-                            if n.parent().and_then(|p| p.attribute("t")) == Some("s") {
-                                text += shared
-                                    .get(v.parse::<usize>()?)
-                                    .context("Missing cell value.")?
-                            } else {
-                                text += v
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        crate::office::import(data, ext)
     }
-    ensure!(
-        text.len() <= 2_000_000 && !text.trim().is_empty(),
-        "No supported text, or the text exceeds 2 MB."
-    );
-    let mut d = pdf::blank();
-    let mut ids = vec![];
-    for page in text.split('\x0c') {
-        let mut rows = vec![];
-        for line in page.lines() {
-            let s = line.replace('\t', "    ");
-            ensure!(
-                s.bytes().all(|c| (32..127).contains(&c)),
-                "Text import requires standard English characters."
-            );
-            if s.is_empty() {
-                rows.push(vec![])
-            }
-            rows.extend(s.as_bytes().chunks(79).map(|a| a.to_vec()));
-        }
-        for block in rows.chunks(52) {
-            ensure!(ids.len() < 2000, "Too many pages.");
-            let id=d.add_object(dictionary!{"Type"=>"Page","MediaBox"=>vec![0.into(),0.into(),595.into(),842.into()],"Resources"=>dictionary!{}});
-            ids.push(id);
-            let font = pdf::resource(
-                &mut d,
-                id,
-                "Font",
-                dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Courier"}.into(),
-            )?;
-            let mut ops = format!("BT /{font} 10 Tf 15 TL 42 794 Td ");
-            for row in block {
-                let hex = row.iter().map(|v| format!("{v:02x}")).collect::<String>();
-                ops += &format!("<{hex}> Tj T* ")
-            }
-            let stream = d.add_object(Stream::new(dictionary! {}, (ops + "ET").into_bytes()));
-            d.get_dictionary_mut(id)?
-                .set("Contents", Object::Reference(stream));
-        }
-    }
-    pdf::tree(&mut d, &ids)?;
-    pdf::encode(d)
 }
 pub fn batch(
     docs: &[(String, Bytes)],

@@ -10,7 +10,7 @@ use std::{
 use zip::ZipArchive;
 
 type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
-fn entry(z: &mut Archive, name: &str, left: &mut usize) -> Result<Vec<u8>> {
+pub(crate) fn entry(z: &mut Archive, name: &str, left: &mut usize) -> Result<Vec<u8>> {
     let mut data = vec![];
     z.by_name(name)?
         .take(*left as u64 + 1)
@@ -20,7 +20,11 @@ fn entry(z: &mut Archive, name: &str, left: &mut usize) -> Result<Vec<u8>> {
         .context("Slide deck exceeds the import limit.")?;
     Ok(data)
 }
-fn links(z: &mut Archive, name: &str, left: &mut usize) -> Result<HashMap<String, String>> {
+pub(crate) fn links(
+    z: &mut Archive,
+    name: &str,
+    left: &mut usize,
+) -> Result<HashMap<String, String>> {
     if !z.file_names().any(|s| s == name) {
         return Ok(HashMap::new());
     }
@@ -39,12 +43,12 @@ fn links(z: &mut Archive, name: &str, left: &mut usize) -> Result<HashMap<String
         })
         .collect())
 }
-fn attr<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
+pub(crate) fn attr<'a>(node: Node<'a, '_>, key: &str) -> Option<&'a str> {
     node.attributes()
         .find(|a| a.name() == key)
         .map(|a| a.value())
 }
-fn number(n: Node, key: &str) -> Option<f32> {
+pub(crate) fn number(n: Node, key: &str) -> Option<f32> {
     let v = attr(n, key)?.parse::<f32>().ok()? / 12700.;
     v.is_finite().then_some(v)
 }

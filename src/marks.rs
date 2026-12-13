@@ -5,6 +5,8 @@ use std::{fs, path::Path};
 pub(super) struct Mark {
     pub name: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub png: Vec<u8>,
     pub ink: Vec<Vec<[f32; 2]>>,
     pub color: [u8; 3],
     pub size: f32,
@@ -15,6 +17,7 @@ impl Default for Mark {
         Self {
             name: String::new(),
             text: String::new(),
+            png: vec![],
             ink: vec![],
             color: [18, 59, 141],
             size: 24.,
@@ -23,12 +26,64 @@ impl Default for Mark {
     }
 }
 impl Mark {
+    pub fn import(&mut self, path: &Path) -> Result<()> {
+        ensure!(
+            path.metadata()?.len() <= 20_000_000,
+            "Use an image smaller than 20 MB."
+        );
+        let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128_000_000);
+        reader.limits(limits);
+        let mut img = reader.decode()?;
+        if img.width() > 1200 || img.height() > 600 {
+            img = img.thumbnail(1200, 600)
+        }
+        let mut buf = std::io::Cursor::new(vec![]);
+        loop {
+            buf.get_mut().clear();
+            buf.set_position(0);
+            img.write_to(&mut buf, image::ImageFormat::Png)?;
+            if buf.get_ref().len() <= 450_000 {
+                break;
+            }
+            img = img.thumbnail((img.width() * 3 / 4).max(1), (img.height() * 3 / 4).max(1));
+        }
+        self.ink.clear();
+        self.text.clear();
+        self.png = buf.into_inner();
+        Ok(())
+    }
+    pub fn picture(&self) -> Result<image::DynamicImage> {
+        ensure!(
+            !self.png.is_empty() && self.png.len() <= 450_000,
+            "Invalid image mark."
+        );
+        let mut reader = image::ImageReader::with_format(
+            std::io::Cursor::new(&self.png),
+            image::ImageFormat::Png,
+        );
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(1200);
+        limits.max_image_height = Some(600);
+        limits.max_alloc = Some(16_000_000);
+        reader.limits(limits);
+        Ok(reader.decode()?)
+    }
     fn check(&self) -> Result<()> {
         ensure!(
             (6.0..=144.).contains(&self.size) && self.name.len() <= 120,
             "Check the size and name."
         );
-        if self.ink.is_empty() {
+        if !self.png.is_empty() {
+            ensure!(
+                self.ink.is_empty() && self.text.is_empty(),
+                "Select only one type of mark."
+            );
+            self.picture()?;
+        } else if self.ink.is_empty() {
             ensure!(
                 !self.text.trim().is_empty()
                     && self.text.len() <= 150
@@ -59,7 +114,9 @@ impl Mark {
         );
         fs::create_dir_all(dir)?;
         let path = dir.join(format!("mark-{:016x}.json", rand::random::<u64>()));
-        network::write_new(&path, &serde_json::to_vec(self)?)?;
+        let data = serde_json::to_vec(self)?;
+        ensure!(data.len() <= 2_000_000, "Use a smaller mark.");
+        network::write_new(&path, &data)?;
         Ok(path)
     }
     pub fn load(dir: &Path) -> Result<Vec<(PathBuf, Self)>> {
@@ -136,6 +193,7 @@ pub(super) struct Pad {
     saved: Vec<(PathBuf, Mark)>,
     remove: Option<usize>,
     message: String,
+    preview: Option<TextureHandle>,
 }
 impl Pad {
     pub fn new(stamp: bool) -> Result<Self> {
@@ -150,6 +208,7 @@ impl Pad {
             saved,
             remove: None,
             message: String::new(),
+            preview: None,
         })
     }
     fn draw(&mut self, ui: &mut Ui) {
@@ -159,12 +218,25 @@ impl Pad {
             ui.selectable_value(&mut m.stamp, true, "Stamp");
             ui.separator();
             ui.color_edit_button_srgb(&mut m.color);
+            if ui.button("Image").clicked() {
+                if let Some(path) = choose("picture") {
+                    match m.import(&path) {
+                        Ok(()) => {
+                            self.preview = None;
+                            self.message.clear();
+                        }
+                        Err(e) => self.message = e.to_string(),
+                    }
+                }
+            }
             if ui.button("Undo stroke").clicked() {
                 m.ink.pop();
             }
             if ui.button("Clear").clicked() {
                 m.ink.clear();
                 m.text.clear();
+                m.png.clear();
+                self.preview = None;
             }
         });
         ui.add_space(6.);
@@ -178,11 +250,44 @@ impl Pad {
                 ] {
                     if ui.button(text).clicked() {
                         m.ink.clear();
+                        m.png.clear();
+                        self.preview = None;
                         m.text = text.into();
                         m.color = color;
                     }
                 }
             });
+        }
+        if !m.png.is_empty() {
+            if self.preview.is_none() {
+                if let Ok(img) = m.picture() {
+                    let img = img.to_rgba8();
+                    self.preview = Some(ui.ctx().load_texture(
+                        "mark preview",
+                        ColorImage::from_rgba_unmultiplied(
+                            [img.width() as _, img.height() as _],
+                            &img,
+                        ),
+                        TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            if let Some(tex) = &self.preview {
+                let (r, _) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 145.), Sense::hover());
+                let p = ui.painter_at(r);
+                p.rect_filled(r, 6, C::WHITE);
+                let sz = tex.size_vec2();
+                let size = sz * (r.width() / sz.x).min(137. / sz.y);
+                p.image(
+                    tex.id(),
+                    Rect::from_center_size(r.center(), size),
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    C::WHITE,
+                );
+            }
+            ui.weak("This preview shows the stored image. Select Clear to type or draw.");
+            return;
         }
         ui.horizontal(|ui| {
             ui.add_enabled(
@@ -260,7 +365,7 @@ impl Pad {
                 let mut remove=None;
                 for (i,(_,v)) in self.saved.iter().enumerate(){
                     ui.horizontal(|ui|{
-                        if ui.button("Load").clicked(){self.draft=v.clone();self.message.clear();self.remove=None;}
+                        if ui.button("Load").clicked(){self.draft=v.clone();self.preview=None;self.message.clear();self.remove=None;}
                         if self.remove==Some(i){
                             if ui.button("Confirm delete").clicked(){remove=Some(i)}
                             if ui.button("Keep").clicked(){self.remove=None;}

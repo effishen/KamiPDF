@@ -7,6 +7,7 @@ mod drawing;
 #[cfg(windows)]
 mod native;
 mod network;
+mod office;
 mod pages;
 mod passages;
 mod pdf;

@@ -1,13 +1,13 @@
-# KamiPDF v0.6.0
+# KamiPDF v0.7.0
 
 Portable preview for Windows x64.
 
-- Draw a line, arrow, box, ellipse or pen stroke. Change the colour, width, opacity or dash pattern. Add a fill to a box or ellipse. Use Comments to change or remove a saved drawing.
-- Choose editable Word text or a page picture. Export Excel sheets by page and detect columns. Check the results before use.
-- Export RTF, HTML and XML in a batch. Select the quality for JPEG copies.
-- Keep simple bookmarks and form data when combining or extracting pages. Copied fields can have separate values. Check nested bookmarks and complex forms after editing.
-- The toolbar has distinct symbols for more tools and brighter icons in dark mode.
+- Use the bookmark menu to add a child, rename an entry, change its target or move it up or down. Page changes now keep supported page labels and nested bookmarks.
+- Choose one of eight paper sizes and set the orientation in Settings.
+- Use My marks to save a picture for an offline signature or stamp. The app keeps an unencrypted copy in Data only if you select Save unencrypted copy.
+- Import embedded PNG, JPEG and BMP pictures from DOCX and XLSX files. Spreadsheet pictures follow the sheet text. Check the layout.
+- Select AI → Summarize to review the extracted text before you send it. Check the number of requests. The selected server can charge for each request.
 
-For a first run, extract KamiPDF-Windows-x64.zip and open KamiPDF.exe. Keep Models beside the app for OCR. For an update, save changes, close the document tabs and select Check for updates, then Install.
+Extract KamiPDF-Windows-x64.zip and run KamiPDF.exe. Keep Models beside the app for offline OCR. To update an existing copy, save your work, close all tabs and select Check for updates, then Install.
 
-Use copies for testing. Save as and Sign copy write unencrypted files. The certificate check supports one P-256 signature in the KamiPDF profile. See FEATURES.md for other limits.
+Use copies for testing. Save as and Sign copy write unencrypted files. The update changes the executable only. See FEATURES.md for known limits.

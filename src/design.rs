@@ -662,13 +662,24 @@ pub fn button(ui: &mut Ui, name: &str, label: &str, active: bool, compact: bool)
             _ => ink(ui),
         }
     };
-    icon(
-        ui.painter(),
-        r.center() - vec2(0., if compact { 0. } else { 9. }),
-        if compact { 18. } else { 23. },
-        name,
-        color,
-    );
+    if compact && matches!(name, "PNG" | "JPEG") {
+        txt(
+            ui.painter(),
+            r.center(),
+            Align2::CENTER_CENTER,
+            if name == "PNG" { "PNG" } else { "JPG" },
+            11.5,
+            color,
+        );
+    } else {
+        icon(
+            ui.painter(),
+            r.center() - vec2(0., if compact { 0. } else { 9. }),
+            if compact { 18. } else { 23. },
+            name,
+            color,
+        );
+    }
     if !compact {
         txt(
             ui.painter(),

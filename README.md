@@ -7,12 +7,14 @@ A portable PDF editor for Windows 10 and 11 (x64). The app, PDF engine and OCR r
 1. Get the portable ZIP from [Releases](https://github.com/effishen/KamiPDF/releases).
 2. Extract the complete ZIP to a folder where you can write files.
 3. Open the KamiPDF folder. Double-click **KamiPDF.exe**. Keep **Models** beside it for offline OCR.
-4. Select **Open file** or drop a PDF, PNG or JPEG into the window. Use **Create PDF** for a blank A4 page.
+4. Select **Open file** or drop a PDF, PNG or JPEG into the window. Use **Create PDF** for a blank page. The default size is A4.
 5. Select **Save as** and enter a new PDF file name. The app does not overwrite an existing file.
 
 You can also drop a document onto the executable. Use Windows with DirectX 12 support. There is no installer, account or background service.
 
 **Use copies for testing.** Save as writes an unencrypted file. To set a password, use **Encrypt copy**. An edit can invalidate a digital signature. Check the saved PDF in a second reader before you share it.
+
+To change the page size, select **Settings**. Choose A3, A4, A5, A6, Letter, Legal, Tabloid or B5. Select **Landscape** for a horizontal page. The settings apply to new files and inserted blank pages.
 
 ## Use the tools
 
@@ -63,7 +65,7 @@ At small window sizes the toolbar shows icons. Point to an icon to see its name.
 
 ### Sign and share
 
-- Select **My marks** in Annotate, Protect & Sign or Forms. Type text, choose a stamp or draw a signature. Select **Use on page**. Click to place text or drag a box for ink.
+- Select **My marks** in Annotate, Protect & Sign or Forms. Type text, choose a stamp, draw a signature or select **Image**. Check the preview. The app can reduce the image resolution. Select **Use on page**. Click to place text or drag a box for ink and pictures.
 - To repeat a signature or stamp, enter page numbers in **Place on**. For example, enter `1, 3-5` or `all`. Leave the box empty for the current page. Hold Shift while you place a signature image to keep its proportions.
 - To keep a mark, enter a name and select **Save unencrypted copy**. This writes a mark file in Data beside the app. Anyone with access to this file can copy the mark. Use **Load** to reuse a mark or **Delete** to remove it.
 - Select **Share → Save mail draft** to create an EML file with the current PDF attached. The attachment includes unsaved changes and has no password. KamiPDF does not send the message.
@@ -77,9 +79,13 @@ At small window sizes the toolbar shows icons. Point to an icon to see its name.
 
 The check supports a single detached CMS signature in the KamiPDF profile. It checks the file against the selected certificate. It does not check the certificate chain, revocation or a trusted timestamp. An unsupported signature needs a separate verifier. P-256 is a conventional signature. It does not provide post-quantum protection.
 
+### Bookmarks
+
+Select **Bookmarks** in the left panel. Enter a name and select **Add this page**. To make a child bookmark, go to the target page, enter the name and select **… → Add child** beside its parent. Use the same menu to rename a bookmark, change its target to the current page or move it among entries at the same level. Remove child bookmarks before you remove a parent.
+
 ### Conversion
 
-- Open a TXT, DOCX or XLSX file to import standard English text. Check the result. Images, formatting and formulas do not transfer.
+- Open TXT, DOCX or XLSX files to import standard English text. Word and Excel import supports embedded PNG, JPEG and BMP pictures. Pictures in a worksheet follow the text. Hidden sheets are skipped. Check the result. The app does not reproduce the original formatting or calculate formulas.
 - Open a PPTX file to import simple text boxes and supported embedded pictures. Check each slide. Fonts and positions can change. The app does not import charts, master backgrounds or animations.
 - Select **Convert → Office options**. Word can export editable paragraphs or one picture per page. Slides exports page images.
 - Excel can use one worksheet for all pages or one worksheet per page. **Detect columns per page** uses text positions to estimate the cells. Check the results before use. The app keeps the values as text. It does not create formulas.
@@ -109,7 +115,9 @@ For an OpenAI-compatible server, enter a base URL such as `http://127.0.0.1:8000
 
 For long documents, enter a question with specific terms and select **Find passages**. The app searches locally. Review up to eight matches. Clear the check boxes for passages you want to exclude. **Send selected** sends the question and checked passages without chat history. Check any page references in the response. The app links only to pages sent in that request.
 
-**Save settings** writes the theme, toolbar preference, server address and model to `Data/settings.json` beside the app. The API key stays in memory. Move the entire folder to move your settings. The app does not use AppData for its settings.
+To summarize the document, leave the page range empty. To summarize part of it, enter the pages. Select **Summarize**. Check the server and model. Review each section and the request count. Pages without text are skipped. Select **Send all sections** to send every section. The app sends intermediate summaries to the same server to combine them. Chat history is excluded. Cancel task stops later requests. A request already sent can still finish. Check the summary against the PDF.
+
+**Save settings** writes the theme, paper size, orientation, toolbar preference, server address and model to `Data/settings.json` beside the app. The API key stays in memory. Move the entire folder to move your settings. The app does not use AppData for its settings.
 
 ### Update
 
@@ -123,9 +131,9 @@ The app checks the release address, size and SHA-256 digest. If GitHub limits AP
 
 Ctrl+O opens a file. Ctrl+N creates a document. Ctrl+S saves a copy. Ctrl+P opens the print dialog. Ctrl+W closes a tab. Ctrl+Z and Ctrl+Y undo and redo changes. Ctrl+F opens the Edit tab. Page Up and Page Down change pages. Home and End select the first and last pages. Ctrl+Tab and Ctrl+Shift+Tab switch tabs. F11 changes full-screen mode. Esc stops drawing, automatic scrolling or a slide show.
 
-## Limits in 0.6.0
+## Limits in 0.7.0
 
-This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images. Extraction and deletion can reduce nested bookmarks to a single level. Duplicate fields can get new names. Check forms and links after page changes.
+This is an early build. Use files up to 300 MB. Large files can slow down the interface. Text entry uses standard English characters. Existing text can span multiple runs or use a font without the new characters. Reflow works within one supported text block. It can change the layout. Fonts, forms, bookmarks, annotations and links can change or disappear during import, page changes or printing. Print output uses page images. A bookmark can move to the top level if you remove its parent page. Bookmark styles and zoom positions can change. Duplicate fields can get new names. Check forms and links after page changes.
 
 The Linux release is pending. See [Feature coverage](FEATURES.md).
 

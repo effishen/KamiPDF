@@ -1,6 +1,6 @@
 // Rebuild page references when a source catalog will be discarded.
 use crate::{pdf, tools};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use lopdf::{Document, Object, ObjectId, decode_text_string, dictionary, text_string};
 use std::collections::{HashMap, HashSet};
 
@@ -11,22 +11,234 @@ fn items(doc: &Document, page: ObjectId) -> Vec<Object> {
         .cloned()
         .unwrap_or_default()
 }
-pub fn bookmarks(doc: &Document, pages: &[ObjectId]) -> Vec<(ObjectId, String)> {
+
+pub struct Bookmark {
+    old: ObjectId,
+    parent: Option<ObjectId>,
+    page: ObjectId,
+    title: String,
+}
+pub fn bookmarks(doc: &Document, pages: &[ObjectId]) -> Vec<Bookmark> {
     tools::bookmarks(doc)
         .into_iter()
-        .filter_map(|(_, s, n)| {
+        .filter_map(|(old, s, n)| {
             let title = s.trim();
             if title.is_empty() {
                 return None;
             }
-            Some((*pages.get(n?)?, title.to_owned()))
+            let parent = doc
+                .get_dictionary(old)
+                .ok()?
+                .get(b"Parent")
+                .and_then(Object::as_reference)
+                .ok();
+            Some(Bookmark {
+                old,
+                parent,
+                page: *pages.get(n?)?,
+                title: title.into(),
+            })
         })
         .collect()
 }
-pub fn restore(doc: &mut Document, marks: Vec<(ObjectId, String)>) -> Result<()> {
-    for (id, title) in marks {
-        tools::bookmark(doc, id, &title, None)?;
+
+fn append_mark(
+    doc: &mut Document,
+    parent: ObjectId,
+    page: ObjectId,
+    title: &str,
+) -> Result<ObjectId> {
+    ensure!(!title.trim().is_empty(), "Enter a bookmark name.");
+    let mut obj = dictionary! {"Title"=>text_string(title.trim()),"Parent"=>parent,"Dest"=>vec![page.into(),"Fit".into()]};
+    let prev = doc
+        .get_dictionary(parent)?
+        .get(b"Last")
+        .and_then(Object::as_reference)
+        .ok();
+    if let Some(p) = prev {
+        obj.set("Prev", p);
     }
+    let id = doc.add_object(obj);
+    if let Some(p) = prev {
+        doc.get_dictionary_mut(p)?.set("Next", id)
+    } else {
+        doc.get_dictionary_mut(parent)?.set("First", id)
+    }
+    doc.get_dictionary_mut(parent)?.set("Last", id);
+    let mut node = parent;
+    for _ in 0..256 {
+        let a = doc.get_dictionary_mut(node)?;
+        let n = a.get(b"Count").and_then(Object::as_i64).unwrap_or(0);
+        if n < 0 {
+            a.set("Count", n.saturating_sub(1));
+            return Ok(id);
+        }
+        a.set("Count", n.saturating_add(1));
+        let Ok(p) = a.get(b"Parent").and_then(Object::as_reference) else {
+            return Ok(id);
+        };
+        node = p;
+    }
+    anyhow::bail!("Too many bookmark levels.")
+}
+pub fn restore(doc: &mut Document, marks: Vec<Bookmark>) -> Result<()> {
+    if marks.is_empty() {
+        return Ok(());
+    }
+    let root = if doc.catalog()?.has(b"Outlines") {
+        doc.catalog()?.get(b"Outlines")?.as_reference()?
+    } else {
+        let r = doc.add_object(dictionary! {"Type"=>"Outlines"});
+        doc.catalog_mut()?.set("Outlines", r);
+        r
+    };
+    let mut ids = HashMap::new();
+    for m in marks {
+        let parent = m.parent.and_then(|k| ids.get(&k).copied()).unwrap_or(root);
+        ids.insert(m.old, append_mark(doc, parent, m.page, &m.title)?);
+    }
+    Ok(())
+}
+pub fn revise(
+    doc: &mut Document,
+    id: ObjectId,
+    page: ObjectId,
+    cmd: &str,
+    title: &str,
+) -> Result<()> {
+    let item = doc.get_dictionary(id)?;
+    match cmd {
+        "Add child" => {
+            append_mark(doc, id, page, title)?;
+        }
+        "Rename" => {
+            ensure!(!title.trim().is_empty(), "Enter a bookmark name.");
+            doc.get_dictionary_mut(id)?
+                .set("Title", text_string(title.trim()));
+        }
+        "Set to current page" => {
+            let obj = doc.get_dictionary_mut(id)?;
+            obj.remove(b"A");
+            obj.set("Dest", vec![page.into(), "Fit".into()]);
+        }
+        "Move up" | "Move down" => {
+            let parent = item.get(b"Parent")?.as_reference()?;
+            let (left, right) = if cmd == "Move up" {
+                (
+                    item.get(b"Prev")
+                        .and_then(Object::as_reference)
+                        .context("Already first.")?,
+                    id,
+                )
+            } else {
+                (
+                    id,
+                    item.get(b"Next")
+                        .and_then(Object::as_reference)
+                        .context("Already last.")?,
+                )
+            };
+            let before = doc
+                .get_dictionary(left)?
+                .get(b"Prev")
+                .and_then(Object::as_reference)
+                .ok();
+            let after = doc
+                .get_dictionary(right)?
+                .get(b"Next")
+                .and_then(Object::as_reference)
+                .ok();
+            ensure!(
+                left != right
+                    && doc.get_dictionary(left)?.get(b"Parent")?.as_reference()? == parent
+                    && doc.get_dictionary(right)?.get(b"Parent")?.as_reference()? == parent,
+                "Invalid bookmark order."
+            );
+            doc.get_dictionary_mut(left)?.set("Prev", right);
+            doc.get_dictionary_mut(right)?.set("Next", left);
+            if let Some(p) = before {
+                doc.get_dictionary_mut(p)?.set("Next", right);
+                doc.get_dictionary_mut(right)?.set("Prev", p)
+            } else {
+                doc.get_dictionary_mut(parent)?.set("First", right);
+                doc.get_dictionary_mut(right)?.remove(b"Prev");
+            }
+            if let Some(p) = after {
+                doc.get_dictionary_mut(p)?.set("Prev", left);
+                doc.get_dictionary_mut(left)?.set("Next", p)
+            } else {
+                doc.get_dictionary_mut(parent)?.set("Last", left);
+                doc.get_dictionary_mut(left)?.remove(b"Next");
+            }
+        }
+        "Remove" => tools::bookmark(doc, page, "", Some(id))?,
+        _ => anyhow::bail!("Unknown bookmark action."),
+    }
+    Ok(())
+}
+
+// Store page labels by page reference while the order changes.
+pub type Labels = HashMap<ObjectId, lopdf::Dictionary>;
+pub fn labels(doc: &Document, ids: &[ObjectId]) -> Result<Labels> {
+    let mut result = Labels::new();
+    let Ok(root) = doc.catalog()?.get(b"PageLabels") else {
+        return Ok(result);
+    };
+    let mut pending = vec![root];
+    let mut seen = HashSet::new();
+    let mut ranges = std::collections::BTreeMap::new();
+    while let Some(entry) = pending.pop() {
+        let (id, obj) = doc.dereference(entry)?;
+        if let Some(id) = id {
+            if !seen.insert(id) {
+                continue;
+            }
+        }
+        let node = obj.as_dict()?;
+        if let Ok(v) = node.get_deref(b"Kids", doc) {
+            pending.extend(v.as_array()?)
+        }
+        if let Ok(v) = node.get_deref(b"Nums", doc) {
+            for pair in v.as_array()?.chunks_exact(2) {
+                if let Ok(start) = usize::try_from(pair[0].as_i64()?) {
+                    ranges.insert(start, doc.dereference(&pair[1])?.1.as_dict()?);
+                }
+            }
+        }
+    }
+    for (i, &id) in ids.iter().enumerate() {
+        if let Some((&start, dict)) = ranges.range(..=i).next_back() {
+            let mut spec = lopdf::Dictionary::new();
+            if let Ok(prefix) = dict.get_deref(b"P", doc) {
+                spec.set("P", prefix.clone())
+            }
+            if let Ok(style) = dict.get_deref(b"S", doc) {
+                spec.set("S", style.clone());
+                let n = dict
+                    .get_deref(b"St", doc)
+                    .and_then(Object::as_i64)
+                    .unwrap_or(1);
+                spec.set("St", n.max(1).saturating_add((i - start) as i64));
+            }
+            result.insert(id, spec);
+        }
+    }
+    Ok(result)
+}
+pub fn apply_labels(doc: &mut Document, ids: &[ObjectId], mut labels: Labels) -> Result<()> {
+    if labels.is_empty() {
+        return Ok(());
+    }
+    let mut nums = vec![];
+    for (i, id) in ids.iter().enumerate() {
+        let spec = labels
+            .remove(id)
+            .unwrap_or_else(|| dictionary! {"S"=>"D","St"=>i as i64+1});
+        nums.push(Object::Integer(i as i64));
+        nums.push(Object::Dictionary(spec));
+    }
+    doc.catalog_mut()?
+        .set("PageLabels", dictionary! {"Nums"=>nums});
     Ok(())
 }
 fn resolve(doc: &Document, a: &lopdf::Dictionary) -> Option<ObjectId> {
@@ -204,9 +416,10 @@ pub fn retain(doc: &mut Document, keep: &[ObjectId], extracting: bool) -> Result
     ensure!(!keep.is_empty(), "Keep at least one page.");
     let old = doc.page_iter().collect::<Vec<_>>();
     let selected = keep.iter().copied().collect::<HashSet<_>>();
+    let labels = labels(doc, &old)?;
     let marks = bookmarks(doc, &old)
         .into_iter()
-        .filter(|(id, _)| selected.contains(id))
+        .filter(|m| selected.contains(&m.page))
         .collect::<Vec<_>>();
     links(doc, keep)?;
     for key in [
@@ -233,5 +446,6 @@ pub fn retain(doc: &mut Document, keep: &[ObjectId], extracting: bool) -> Result
     }
     fields(doc, keep)?;
     restore(doc, marks)?;
+    apply_labels(doc, keep, labels)?;
     pdf::tree(doc, keep)
 }

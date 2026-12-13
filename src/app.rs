@@ -17,6 +17,16 @@ use std::{
     },
     time::Duration,
 };
+const PAPERS: [(&str, i32, i32); 8] = [
+    ("A4", 595, 842),
+    ("A3", 842, 1191),
+    ("A5", 420, 595),
+    ("A6", 298, 420),
+    ("Letter", 612, 792),
+    ("Legal", 612, 1008),
+    ("Tabloid", 792, 1224),
+    ("B5", 499, 709),
+];
 const BATCH: [&str; 10] = [
     "Compress",
     "Word",
@@ -54,7 +64,9 @@ fn choose(ext: &str) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut file = [0u16; 32768];
-    let filter = if ext == "certificate" {
+    let filter = if ext == "picture" {
+        "Images\0*.png;*.jpg;*.jpeg;*.bmp\0\0".to_owned()
+    } else if ext == "certificate" {
         "Certificate or key\0*.pem;*.crt;*.cer;*.key;*.der\0All files\0*.*\0\0".to_owned()
     } else if ext.is_empty() {
         "Documents\0*.pdf;*.png;*.jpg;*.jpeg;*.bmp;*.txt;*.docx;*.xlsx;*.pptx\0All files\0*.*\0\0"
@@ -73,7 +85,7 @@ fn choose(ext: &str) -> Option<PathBuf> {
         dlg.lpstrFilter = filter.as_ptr();
         dlg.lpstrDefExt = end.as_ptr();
         dlg.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_DONTADDTORECENT;
-        let ok = if ext.is_empty() || ext == "certificate" {
+        let ok = if ext.is_empty() || matches!(ext, "certificate" | "picture") {
             dlg.Flags |= OFN_FILEMUSTEXIST;
             GetOpenFileNameW(&mut dlg)
         } else {
@@ -315,6 +327,7 @@ enum Job {
     Scanned(Bytes, String),
     Answer(String),
     Chat(String, String, Vec<usize>),
+    ReviewSummary(crate::passages::Summary),
     Matches(String, Vec<crate::passages::Passage>),
     Proposal(String, usize),
     Checked(Option<Release>),
@@ -335,12 +348,16 @@ pub struct App {
     style: crate::drawing::Style,
     author: String,
     signer: Option<SignerForm>,
+    summary: Option<(crate::passages::Summary, Bytes, usize)>,
+    summary_progress: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
     matches: Option<(String, Vec<crate::passages::Passage>, Bytes)>,
     citations: Vec<usize>,
     citation_source: Option<Bytes>,
     block_list: Option<Vec<crate::reflow::Block>>,
     reflow: Option<(Bytes, usize, crate::reflow::Block)>,
     simple_ribbon: bool,
+    paper: usize,
+    landscape: bool,
     pad: Option<marks::Pad>,
     mark: marks::Mark,
     mark_range: String,
@@ -441,6 +458,8 @@ impl App {
             let _ = tx.send(());
             self.job = None;
         }
+        self.stop_summary();
+        self.summary = None;
         self.active = i;
         self.page_drag = None;
         self.web_target = None;
@@ -519,7 +538,19 @@ impl App {
         });
         Ok(())
     }
+    fn stop_summary(&mut self) {
+        if let Some((progress, _)) = self.summary_progress.take() {
+            progress.store(usize::MAX, std::sync::atomic::Ordering::SeqCst);
+            self.job = None;
+        }
+    }
     fn check_task(&mut self, ctx: &eg::Context) -> Result<()> {
+        if let Some((progress, total)) = &self.summary_progress {
+            self.status = format!(
+                "Summary request {} of {total}.",
+                progress.load(std::sync::atomic::Ordering::SeqCst)
+            );
+        }
         let Some(rx) = &self.job else { return Ok(()) };
         let item = match rx.try_recv() {
             Err(mpsc::TryRecvError::Empty) => {
@@ -529,6 +560,7 @@ impl App {
             v => v,
         };
         self.job = None;
+        self.summary_progress = None;
         #[cfg(windows)]
         {
             self.speech = None;
@@ -566,6 +598,15 @@ impl App {
                 let action = network::parse_command(&raw)?;
                 self.proposal = Some((action, index, b));
                 self.say("Review the proposed action.");
+            }
+            Job::ReviewSummary(plan) => {
+                let b = self.answer_tab.clone().context("Missing document.")?;
+                ensure!(
+                    Arc::ptr_eq(&b, &self.doc()?.bytes),
+                    "The document changed. Prepare the summary again."
+                );
+                self.summary = Some((plan, b, 0));
+                self.say("Review the text. No request has been sent.");
             }
             Job::Matches(question, items) => {
                 let bytes = self.answer_tab.clone().context("Missing document.")?;
@@ -952,7 +993,7 @@ impl App {
                 )?;
                 self.speech = Some(tx);
             }
-            "New" => self.add("Untitled.pdf".into(), pdf::encode(pdf::blank())?)?,
+            "New" => self.add("Untitled.pdf".into(), self.new_sheet()?)?,
             "Close" => self.close(false),
             #[cfg(windows)]
             "Print" | "Print all tabs" => {
@@ -994,7 +1035,12 @@ impl App {
                 self.say("Page rotated.");
             }
             "Delete" | "Duplicate" | "Insert blank" | "Earlier" | "Later" => {
-                self.doc()?.edit(|d, i, _| pdf::arrange(d, i, cmd, None))?;
+                let sheet = if cmd == "Insert blank" {
+                    Some(self.new_sheet()?)
+                } else {
+                    None
+                };
+                self.doc()?.edit(|d, i, _| pdf::arrange(d, i, cmd, sheet))?;
                 self.say("Page list updated.");
             }
             "Certificate" | "Verify signature" => {
@@ -1175,7 +1221,34 @@ impl App {
                 })?;
                 self.matches = None;
             }
-            "Send page" | "Send range" | "Find passages" => {
+            "Send summary" => {
+                ensure!(self.job.is_none(), "Wait for the current task to finish.");
+                ensure!(!self.model.trim().is_empty(), "Select a model first.");
+                let (plan, bytes, _) = self.summary.take().context("Prepare the summary first.")?;
+                ensure!(
+                    Arc::ptr_eq(&bytes, &self.doc()?.bytes),
+                    "The document changed. Prepare the summary again."
+                );
+                let (u, m, k) = (self.endpoint.clone(), self.model.clone(), self.key.clone());
+                let total = plan.requests;
+                let progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let worker = progress.clone();
+                self.task(ctx, "Preparing summary…", move || {
+                    use std::sync::atomic::Ordering::SeqCst;
+                    let (answer, pages) = plan.run(|prompt, data| {
+                        ensure!(
+                            worker
+                                .fetch_update(SeqCst, SeqCst, |n| n.checked_add(1))
+                                .is_ok(),
+                            "Summary cancelled."
+                        );
+                        network::ask(&u, &m, &k, prompt, data)
+                    })?;
+                    Ok(Job::Chat("Document summary".into(), answer, pages))
+                })?;
+                self.summary_progress = Some((progress, total));
+            }
+            "Send page" | "Send range" | "Find passages" | "Summarize" => {
                 let d = self.doc()?;
                 let (b, i) = (d.bytes.clone(), d.index);
                 let selected = tools::range(
@@ -1195,6 +1268,15 @@ impl App {
                     self.key.clone(),
                     self.prompt.clone(),
                 );
+                if cmd == "Summarize" {
+                    ensure!(!m.trim().is_empty(), "Enter a model name first.");
+                    self.task(ctx, "Preparing a local review…", move || {
+                        Ok(Job::ReviewSummary(crate::passages::Summary::prepare(
+                            &b, &selected,
+                        )?))
+                    })?;
+                    return Ok(());
+                }
                 if cmd == "Find passages" {
                     self.task(ctx, "Searching the PDF on this computer…", move || {
                         let items = crate::passages::search(&b, &q, &selected)?;
@@ -1418,6 +1500,7 @@ impl App {
             "Zoom in" => self.zoom = (self.fit_scale.max(0.1) + 0.15).min(4.),
             "Zoom out" => self.zoom = (self.fit_scale.max(0.1) - 0.15).max(0.1),
             "Cancel task" => {
+                self.stop_summary();
                 #[cfg(windows)]
                 if let Some(tx) = self.speech.take() {
                     let _ = tx.send(());
@@ -1450,6 +1533,17 @@ impl App {
         self.handle(r);
     }
     // Editor controls
+    fn new_sheet(&self) -> Result<Bytes> {
+        let (_, mut w, mut h) = PAPERS[self.paper];
+        if self.landscape {
+            std::mem::swap(&mut w, &mut h)
+        }
+        let mut d = pdf::blank();
+        let id = d.page_iter().next().context("Missing blank page.")?;
+        d.get_dictionary_mut(id)?
+            .set("MediaBox", vec![0.into(), 0.into(), w.into(), h.into()]);
+        pdf::encode(d)
+    }
     fn preferences(&mut self, save: bool) -> Result<()> {
         let exe = std::env::current_exe()?;
         let dir = exe.parent().unwrap().join("Data");
@@ -1467,12 +1561,17 @@ impl App {
             std::fs::write(
                 path,
                 serde_json::to_vec_pretty(
-                    &serde_json::json!({"dark":self.dark,"endpoint":self.endpoint,"model":self.model,"compact":self.simple_ribbon}),
+                    &serde_json::json!({"dark":self.dark,"endpoint":self.endpoint,"model":self.model,"compact":self.simple_ribbon,"paper":PAPERS[self.paper].0,"landscape":self.landscape}),
                 )?,
             )?;
             self.say("Saved the theme, server and model. The API key stays in memory.");
         } else if path.try_exists()? {
             let j: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            self.paper = PAPERS
+                .iter()
+                .position(|p| Some(p.0) == j["paper"].as_str())
+                .unwrap_or(0);
+            self.landscape = j["landscape"].as_bool().unwrap_or(false);
             self.simple_ribbon = j["compact"].as_bool().unwrap_or(false);
             self.dark = j["dark"].as_bool().unwrap_or(false);
             if let Some(s) = j["endpoint"].as_str() {
@@ -1515,6 +1614,7 @@ impl App {
             && !self.share
             && self.image_menu.is_none()
             && self.block_list.is_none()
+            && self.summary.is_none()
             && self.matches.is_none()
             && self.web_target.is_none()
             && self.proposal.is_none()

@@ -101,3 +101,99 @@ pub fn question(s: &str) -> String {
         "{s}\nCite supporting PDF pages as [p. 3] using the supplied page numbers. If the text is insufficient, say so."
     )
 }
+
+// Build the full list locally before requesting consent. A section may start mid-page.
+pub struct Summary {
+    pub sections: Vec<String>,
+    pub pages: Vec<usize>,
+    pub skipped: Vec<usize>,
+    pub requests: usize,
+}
+impl Summary {
+    pub fn prepare(bytes: &Bytes, pages: &[usize]) -> Result<Self> {
+        let doc = lopdf::Document::load_mem(bytes)?;
+        let mut plan = Self {
+            sections: vec![],
+            pages: vec![],
+            skipped: vec![],
+            requests: 0,
+        };
+        let mut section = String::new();
+        for &page in pages {
+            let data = doc.extract_text_with_limit(&[page as u32 + 1], 16_000_000)?;
+            if data.trim().is_empty() {
+                plan.skipped.push(page);
+                continue;
+            }
+            plan.pages.push(page);
+            let mut rest = data.trim();
+            let heading = format!("Page {}\n", page + 1);
+            while !rest.is_empty() {
+                if section.len() + heading.len() + 128 > 16_000 {
+                    plan.sections.push(std::mem::take(&mut section));
+                    ensure!(
+                        plan.sections.len() < 128,
+                        "Select fewer pages for the summary."
+                    );
+                }
+                section += &heading;
+                let mut end = (16_000 - section.len() - 1).min(rest.len());
+                while !rest.is_char_boundary(end) {
+                    end -= 1;
+                }
+                if end < rest.len() {
+                    if let Some(i) = rest[..end]
+                        .rfind(char::is_whitespace)
+                        .filter(|i| *i > end / 2)
+                    {
+                        end = i + 1
+                    }
+                }
+                section += &rest[..end];
+                section.push('\n');
+                rest = &rest[end..];
+            }
+        }
+        if !section.is_empty() {
+            plan.sections.push(section);
+        }
+        ensure!(!plan.sections.is_empty(), "No text found. Use OCR first.");
+        let mut n = plan.sections.len();
+        loop {
+            plan.requests += n;
+            if n == 1 {
+                break;
+            }
+            n = n.div_ceil(4);
+        }
+        Ok(plan)
+    }
+    pub fn run(
+        self,
+        mut send: impl FnMut(&str, &str) -> Result<String>,
+    ) -> Result<(String, Vec<usize>)> {
+        let mut current = self.sections;
+        let mut first = true;
+        loop {
+            let mut next = vec![];
+            for batch in current.chunks(if first { 1 } else { 4 }) {
+                let prompt = if first {
+                    "Summarize the supplied pages in under 350 words. Keep important details, dates, numbers and qualifications."
+                } else {
+                    "Combine these section summaries into one summary under 350 words. Remove repetition. Preserve important facts and the original page citations."
+                };
+                let answer = send(&question(prompt), &batch.join("\n\n"))?;
+                ensure!(
+                    !answer.trim().is_empty() && answer.len() <= 8000,
+                    "The model returned an empty or very long summary. Try a different model."
+                );
+                next.push(answer);
+            }
+            if next.len() == 1 {
+                return Ok((next.pop().unwrap(), self.pages));
+            }
+            first = false;
+            current = next;
+        }
+    }
+}

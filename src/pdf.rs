@@ -194,6 +194,7 @@ pub(crate) fn tree(d: &mut Document, ids: &[ObjectId]) -> Result<()> {
 pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) -> Result<usize> {
     let mut ids = flatten(d)?;
     ensure!(index < ids.len(), "Page not found.");
+    let mut labels = crate::pages::labels(d, &ids)?;
     let mut pos = index;
     match cmd {
         "Append" | "Insert blank" => {
@@ -205,6 +206,7 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
             src.renumber_objects_with(d.max_id + 1);
             let more = flatten(&mut src)?;
             ensure!(!more.is_empty(), "No pages to add.");
+            labels.extend(crate::pages::labels(&src, &more)?);
             let marks = crate::pages::bookmarks(&src, &more);
             crate::pages::links(&mut src, &more)?;
             d.max_id = d.max_id.max(src.max_id);
@@ -234,6 +236,9 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
         }
         "Duplicate" => {
             let id = crate::pages::duplicate(d, ids[index])?;
+            if let Some(v) = labels.get(&ids[index]).cloned() {
+                labels.insert(id, v);
+            }
             pos += 1;
             ids.insert(pos, id);
             crate::pages::fields(d, &ids)?;
@@ -248,6 +253,7 @@ pub fn arrange(d: &mut Document, index: usize, cmd: &str, other: Option<Bytes>) 
         }
         _ => bail!("Unknown page command."),
     }
+    crate::pages::apply_labels(d, &ids, labels)?;
     tree(d, &ids)?;
     Ok(pos)
 }

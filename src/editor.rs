@@ -278,7 +278,7 @@ impl App {
                                 ),
                             ],
                             2 => &[
-                                ("New", "Blank PDF", "A4 page", BLUE, 0, "New"),
+                                ("New", "Blank PDF", PAPERS[self.paper].0, BLUE, 0, "New"),
                                 ("Image", "Image to PDF", "PNG or JPEG", TEAL, 0, ""),
                                 ("Word", "Word to PDF", "DOCX text", BLUE, 0, ""),
                                 ("Excel", "Excel to PDF", "XLSX cell text", TEAL, 0, ""),
@@ -616,6 +616,7 @@ impl App {
                     self.range_box(ui,"All pages");
                     if ui.button("Send range").clicked(){self.run(ctx,"Send range")}
                     if ui.button("Find passages").on_hover_text("Search locally for the terms in the question. Choose excerpts before sending.").clicked(){self.run(ctx,"Find passages")}
+                    if ui.button("Summarize").on_hover_text("Review text from the page range or the whole document.").clicked(){self.run(ctx,"Summarize")}
                     if ui.button("Translate").clicked(){self.prompt="Translate the selected text into English.".into();}
                 });
                 ui.horizontal_wrapped(|ui|{
@@ -645,7 +646,7 @@ impl App {
                     }
                     if self.section==4{
                         self.range_box(ui,"All pages");ui.label("Image quality");ui.add(Slider::new(&mut self.quality,30..=98));
-                        if self.section==4{
+                        {
                             ui.menu_button("Office options",|ui|{
                                 ui.strong("Word");
                                 ui.radio_value(&mut self.word_pages,false,"Editable paragraphs");
@@ -655,9 +656,12 @@ impl App {
                                 for (i,title) in ["One sheet","One sheet per page","Detect columns per page"].into_iter().enumerate(){ui.radio_value(&mut self.excel_mode,i,title);}
                                 ui.weak("Check detected columns before use.");
                             });
-                            ui.checkbox(&mut self.lossy,"Compress photos").on_hover_text("Allow JPEG compression of RGB images. Use the quality slider.");ui.separator();ui.label("All tabs");
-                            ComboBox::from_id_salt("batch type").selected_text(BATCH[self.batch_format]).show_ui(ui,|ui|{for (i,v) in BATCH.iter().enumerate(){ui.selectable_value(&mut self.batch_format,i,*v);}});
+                            ui.checkbox(&mut self.lossy,"Compress photos").on_hover_text("Allow JPEG compression of RGB images. Use the quality slider.");ui.separator();
+                            ui.allocate_ui_with_layout(vec2(260.,24.),Layout::left_to_right(Align::Center),|ui|{
+                            ui.label("All tabs");
+                            ComboBox::from_id_salt("batch type").width(105.).selected_text(BATCH[self.batch_format]).show_ui(ui,|ui|{for (i,v) in BATCH.iter().enumerate(){ui.selectable_value(&mut self.batch_format,i,*v);}});
                             if ui.button("Batch ZIP").on_hover_text("Export all open tabs. Compress uses the complete files.").clicked(){self.run(ctx,"Batch ZIP")}
+                            });
                         }
                         ui.weak("Flatten and Clean scan create image-only pages.");
                     }
@@ -908,13 +912,38 @@ impl App {
                 self.label.clear();
                 return Ok(());
             }
-            let mut remove = None;
+            let mut action = None;
+            ui.small("Use the name above to rename a bookmark or add a child.");
             ScrollArea::vertical().show(ui, |ui| {
                 for (id, s, page) in d.marks.as_ref().unwrap() {
                     ui.horizontal(|ui| {
+                        ui.menu_button("…", |ui| {
+                            for cmd in [
+                                "Rename",
+                                "Add child",
+                                "Set to current page",
+                                "Move up",
+                                "Move down",
+                                "Remove",
+                            ] {
+                                if ui.button(cmd).clicked() {
+                                    action = Some((*id, cmd));
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                        let depth = ((s.len() - s.trim_start().len()) / 2).min(5);
+                        ui.add_space(depth as f32 * 8.);
+                        let width = ui.available_width().max(20.);
                         if ui
-                            .add_enabled(page.is_some(), Button::new(shorten(s, 20)).frame(false))
-                            .on_hover_text(s)
+                            .add_enabled(
+                                page.is_some(),
+                                Button::new(RichText::new(s.trim()).size(13.))
+                                    .truncate()
+                                    .frame(false)
+                                    .min_size(vec2(width, 22.)),
+                            )
+                            .on_hover_text(s.trim())
                             .clicked()
                         {
                             if let Some(p) = page {
@@ -922,17 +951,17 @@ impl App {
                                 d.hits.clear();
                             }
                         }
-                        if button(ui, "Remove", "Remove", false, true).clicked() {
-                            remove = Some(*id)
-                        }
                     });
                 }
             });
-            if let Some(id) = remove {
+            if let Some((id, cmd)) = action {
                 d.edit(|doc, i, page| {
-                    tools::bookmark(doc, page, "", Some(id))?;
+                    crate::pages::revise(doc, id, page, cmd, &self.label)?;
                     Ok(i)
                 })?;
+                if matches!(cmd, "Add child" | "Rename") {
+                    self.label.clear();
+                }
             }
         } else {
             if d.records.as_ref().is_none_or(|v| v.0 != d.index) {
@@ -1170,6 +1199,33 @@ impl App {
                 self.run(ctx, "Run certificate")
             }
         }
+        if let Some((plan, _, section)) = &mut self.summary {
+            let mut send = false;
+            let mut cancel = false;
+            Modal::new(Id::new("review summary")).show(ctx,|ui|{
+                ui.set_width(560f32.min(ctx.screen_rect().width()-60.));
+                ui.heading("Review the summary request");
+                ui.label(format!("Server  {}   •   Model  {}",self.endpoint,self.model));
+                ui.label(format!("{} pages with text. {} requests, including any follow-up summaries.",plan.pages.len(),plan.requests));
+                if !plan.skipped.is_empty(){ui.colored_label(ORANGE,format!("{} pages without text will be skipped. Use OCR to include scans.",plan.skipped.len()));}
+                ui.label("This sends all sections below and any intermediate summaries. The text can include hidden content. Chat history stays here.");
+                if self.endpoint.starts_with("http:"){ui.colored_label(ORANGE,"HTTP has no encryption.");}
+                ui.horizontal(|ui|{
+                    if ui.add_enabled(*section>0,Button::new("Previous")).clicked(){*section-=1}
+                    ui.label(format!("Section {} of {}",*section+1,plan.sections.len()));
+                    if ui.add_enabled(*section+1<plan.sections.len(),Button::new("Next")).clicked(){*section+=1}
+                });
+                ScrollArea::vertical().max_height((ctx.screen_rect().height()-350.).clamp(70.,330.)).id_salt(("summary",*section)).show(ui,|ui|{ui.label(&plan.sections[*section]);});
+                ui.separator();
+                ui.horizontal(|ui|{send=action(ui,"Send all sections");cancel=ui.button("Cancel").clicked();});
+            });
+            if cancel {
+                self.summary = None
+            }
+            if send {
+                self.run(ctx, "Send summary")
+            }
+        }
         if let Some((q, items, _)) = &mut self.matches {
             let mut send = false;
             let mut cancel = false;
@@ -1241,7 +1297,17 @@ impl App {
                 if use_mark {
                     self.color = mark.color;
                     self.font_size = mark.size;
-                    if mark.ink.is_empty() {
+                    if !mark.png.is_empty() {
+                        match mark.picture() {
+                            Ok(img) => self.placement = Some(img),
+                            Err(e) => {
+                                self.handle(Err(e));
+                                return;
+                            }
+                        }
+                        self.tool = "Image sign";
+                        self.say("Drag on the page. Hold Shift to keep the image proportions.");
+                    } else if mark.ink.is_empty() {
                         self.label = mark.text;
                         self.tool = if mark.stamp {
                             "Stamp"
@@ -1261,6 +1327,13 @@ impl App {
             Modal::new(Id::new("options")).show(ctx,|ui|{
             ui.set_width(390.);ui.heading("Settings");ui.add_space(8.);
             ui.checkbox(&mut self.dark,"Dark mode");ui.checkbox(&mut self.simple_ribbon,"Use small toolbar icons without labels");
+            ui.horizontal(|ui|{
+                ui.label("Blank pages");
+                ComboBox::from_id_salt("paper").width(96.).selected_text(PAPERS[self.paper].0).show_ui(ui,|ui|{
+                    for(i,(name,_,_))in PAPERS.iter().enumerate(){ui.selectable_value(&mut self.paper,i,*name);}
+                });
+                ui.checkbox(&mut self.landscape,"Landscape");
+            });
             if let Some(d)=self.docs.get_mut(self.active){
                 if ui.checkbox(&mut d.recovery,"Keep a recovery copy for this tab").changed()&&!d.recovery{
                     if let Err(e)=d.clean_backup(){self.error=true;self.status=e.to_string();}

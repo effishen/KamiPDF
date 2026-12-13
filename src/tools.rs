@@ -1179,8 +1179,10 @@ pub fn move_page(doc: &mut Document, from: usize, to: usize) -> Result<usize> {
         from < ids.len() && to < ids.len(),
         "Select two valid pages."
     );
+    let labels = crate::pages::labels(doc, &ids)?;
     let moved = ids.remove(from);
     ids.insert(to, moved);
+    crate::pages::apply_labels(doc, &ids, labels)?;
     tree(doc, &ids)?;
     Ok(to)
 }
